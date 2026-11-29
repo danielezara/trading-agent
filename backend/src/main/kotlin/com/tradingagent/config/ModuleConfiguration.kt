@@ -14,7 +14,12 @@ import com.tradingagent.modules.brokerread.DemoClosedBarRead
 import com.tradingagent.modules.brokerread.SpotBreakoutCandidates
 import com.tradingagent.modules.brokerread.SpotEnabledTickers
 import com.tradingagent.modules.brokerread.DemoEntryDispatch
+import com.tradingagent.modules.brokerread.DemoEntrySubmit
+import com.tradingagent.modules.brokerread.DemoOpenResult
+import com.tradingagent.modules.brokerread.DemoOperationJournal
 import com.tradingagent.modules.brokerread.JdkHttpPost
+import com.tradingagent.modules.brokerread.OperationAction
+import com.tradingagent.modules.brokerread.OperationSource
 import com.tradingagent.modules.brokerread.DemoClosedTradeRead
 import com.tradingagent.modules.brokerread.DemoInstrumentClassRead
 import com.tradingagent.modules.brokerread.EcbEuroFx
@@ -26,9 +31,13 @@ import com.tradingagent.modules.brokerread.JdkHttpGet
 import com.tradingagent.modules.brokerread.PositionQuoteRead
 import com.tradingagent.modules.brokerread.WhitelistMarketData
 import com.tradingagent.modules.chat.ChatQuery
+import com.tradingagent.modules.configuration.CandleInterval
 import com.tradingagent.modules.configuration.ConfigurationService
+import com.tradingagent.modules.configuration.ConsoleRuntimeSettings
 import com.tradingagent.modules.configuration.EvidenceGate
+import com.tradingagent.modules.configuration.WatchlistStore
 import com.tradingagent.modules.decision.DecisionCycle
+import com.tradingagent.modules.decision.DemoExitSubmit
 import com.tradingagent.modules.decision.EntryLoop
 import com.tradingagent.modules.decision.EntryPace
 import com.tradingagent.modules.decision.ProgramPositions
@@ -78,6 +87,8 @@ class ModuleConfiguration {
 
     @Bean fun configurationService() = ConfigurationService()
 
+    @Bean fun consoleRuntimeSettings() = ConsoleRuntimeSettings(initialCount = 20)
+
     @Bean fun ingestionPipeline() = IngestionPipeline()
 
     @Bean
@@ -113,10 +124,29 @@ class ModuleConfiguration {
 
     @Bean fun killSwitch() = KillSwitch()
 
+    @Bean fun portfolioStop(killSwitch: KillSwitch) = com.tradingagent.modules.oms.PortfolioStop(killSwitch)
+
+    @Bean fun tradeAlert(): com.tradingagent.modules.notify.TradeAlert =
+        com.tradingagent.modules.notify.TelegramTradeAlert.fromEnvironment()
+
+    @Bean fun watchlistStore() = WatchlistStore()
+
     @Bean
-    fun whitelistMarketData() = WhitelistMarketData(
+    fun whitelistMarketData(
+        configurationService: ConfigurationService,
+        consoleRuntimeSettings: ConsoleRuntimeSettings,
+        watchlistStore: WatchlistStore,
+    ) = WhitelistMarketData(
         keys = { DemoKeyMaterial.fromEnvironment(System.getenv()) },
         transport = JdkHttpGet(),
+        entries = { watchlistStore.list() },
+        onResolved = { ticker, instrumentId, symbol ->
+            watchlistStore.resolvePending(ticker, instrumentId, symbol)
+        },
+        interval = {
+            CandleInterval.require(configurationService.active().parameters.breakout.timeframe)
+        },
+        candleCount = { consoleRuntimeSettings.candleCount().toLong() },
     )
 
     @Bean fun ledger() = Ledger()
@@ -131,6 +161,17 @@ class ModuleConfiguration {
 
     @Bean fun auditLog() = AuditLog()
 
+    @Bean fun demoOperationJournal() = DemoOperationJournal()
+
+    @Bean
+    fun programPositions(
+        journal: DemoOperationJournal,
+        configurationService: ConfigurationService,
+    ): ProgramPositions {
+        val defaultNotional = configurationService.active().parameters.breakout.positionSizeMinor
+        return ProgramPositions.ownedByBot(journal.list(), defaultNotional)
+    }
+
     @Bean
     fun decisionCycle(
         strategyEngine: StrategyEngine,
@@ -144,8 +185,78 @@ class ModuleConfiguration {
         capabilityProbe: CapabilityProbe,
         observationPrices: ObservationPrices,
         killSwitch: KillSwitch,
+        portfolioStop: com.tradingagent.modules.oms.PortfolioStop,
+        tradeAlert: com.tradingagent.modules.notify.TradeAlert,
+        consoleRuntimeSettings: ConsoleRuntimeSettings,
+        journal: DemoOperationJournal,
+        whitelist: WhitelistMarketData,
+        programPositions: ProgramPositions,
+        watchlistStore: WatchlistStore,
     ): DecisionCycle {
-        val spotCandidates = breakoutCandidates(configurationService)
+        val spotCandidates = breakoutCandidates(configurationService, consoleRuntimeSettings, watchlistStore)
+        val entryDispatch = DemoEntryDispatch(
+            transport = JdkHttpPost(),
+            keys = { DemoKeyMaterial.fromEnvironment(System.getenv()) },
+        )
+        val demoEntries = DemoEntrySubmit { instrumentId, amount, held, leverage ->
+            val result = entryDispatch.submit(instrumentId, amount, held, leverage)
+            if (result.status == "ACCEPTED" || result.status == "REJECTED") {
+                val reason = if (result.status == "REJECTED") {
+                    com.tradingagent.modules.brokerread.EtoroRejectMessages.describe(result.reason, result.detail)
+                } else {
+                    result.reason
+                }
+                journal.record(
+                    action = OperationAction.OPEN,
+                    source = OperationSource.BOT,
+                    status = result.status,
+                    reason = reason,
+                    instrumentId = instrumentId,
+                    orderId = result.orderId,
+                    amount = "${amount.stripTrailingZeros().toPlainString()} USD",
+                )
+                tradeAlert.send("BOT OPEN $instrumentId · ${result.status} · $reason · ${amount} USD")
+            }
+            result
+        }
+        val demoExits = DemoExitSubmit { positionId, instrumentId ->
+            if (instrumentId !in programPositions.ids()) {
+                return@DemoExitSubmit DemoOpenResult("NOT_SENT", "NOT_BOT_POSITION")
+            }
+            if (killSwitch.armed()) {
+                return@DemoExitSubmit DemoOpenResult("NOT_SENT", "KILL_SWITCH")
+            }
+            val material = DemoKeyMaterial.fromEnvironment(System.getenv())
+                ?: return@DemoExitSubmit DemoOpenResult("NOT_SENT", "KEYS_MISSING")
+            val result = try {
+                com.tradingagent.modules.brokerread.DemoMarketClose.submit(
+                    JdkHttpPost(),
+                    material,
+                    positionId,
+                    instrumentId,
+                )
+            } catch (_: Exception) {
+                DemoOpenResult("REJECTED", "TRANSPORT")
+            }
+            if (result.status == "ACCEPTED" || result.status == "REJECTED") {
+                val reason = if (result.status == "REJECTED") {
+                    com.tradingagent.modules.brokerread.EtoroRejectMessages.describe(result.reason, result.detail)
+                } else {
+                    result.reason
+                }
+                journal.record(
+                    action = OperationAction.CLOSE,
+                    source = OperationSource.BOT,
+                    status = result.status,
+                    reason = reason,
+                    instrumentId = instrumentId,
+                    positionId = positionId,
+                    orderId = result.orderId,
+                )
+                tradeAlert.send("BOT CLOSE $instrumentId · ${result.status} · $reason · pos $positionId")
+            }
+            result
+        }
         val cycle = DecisionCycle(
             strategyEngine = strategyEngine,
             ingestionPipeline = ingestionPipeline,
@@ -166,13 +277,11 @@ class ModuleConfiguration {
                 keys = { DemoKeyMaterial.fromEnvironment(System.getenv()) },
                 transport = JdkHttpGet(),
             ),
-            entriesBlocked = { killSwitch.armed() },
+            entriesBlocked = { killSwitch.armed() || portfolioStop.tripped() },
             entryCandidates = spotCandidates,
-            demoEntries = DemoEntryDispatch(
-                transport = JdkHttpPost(),
-                keys = { DemoKeyMaterial.fromEnvironment(System.getenv()) },
-            ),
-            programPositions = ProgramPositions.withOpenedBook(),
+            demoEntries = demoEntries,
+            demoExits = demoExits,
+            programPositions = programPositions,
             breakout = true,
         )
         val recorded = cycle.record()
@@ -198,11 +307,24 @@ class ModuleConfiguration {
         return cycle
     }
 
-    private fun breakoutCandidates(configurationService: ConfigurationService) = SpotBreakoutCandidates(
-        selection = { configurationService.active().parameters.spotSelection },
+    private fun breakoutCandidates(
+        configurationService: ConfigurationService,
+        consoleRuntimeSettings: ConsoleRuntimeSettings,
+        watchlistStore: WatchlistStore,
+    ) = SpotBreakoutCandidates(
+        selection = {
+            val base = configurationService.active().parameters.spotSelection
+            val tickers = watchlistStore.tickers()
+            if (tickers.isEmpty()) base else base.copy(assets = tickers)
+        },
+        watchlist = { watchlistStore.list() },
         keys = { DemoKeyMaterial.fromEnvironment(System.getenv()) },
         transport = JdkHttpGet(),
         sleep = { duration -> Thread.sleep(duration.toMillis()) },
+        candleCount = { consoleRuntimeSettings.candleCount() },
+        onResolved = { ticker, instrumentId, symbol ->
+            watchlistStore.resolvePending(ticker, instrumentId, symbol)
+        },
     )
 
     private fun logCycle(spotCandidates: SpotBreakoutCandidates, cycle: DecisionCycle) {

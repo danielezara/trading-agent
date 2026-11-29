@@ -19,6 +19,8 @@ export ETORO_DEMO_USER_KEY=...
 
 Console: [http://127.0.0.1:8080/](http://127.0.0.1:8080/)
 
+Deploy Always Free (Oracle VM): [`infra/oracle/README.md`](infra/oracle/README.md).
+
 - Whitelist crypto e candele: `GET /api/v1/whitelist`
 - Apri long Demo: `POST /api/v1/demo/orders/open` con `{"instrument_id":"100109","amount":"50.00","leverage":1}`
 - Chiudi: `POST /api/v1/demo/orders/close/{positionId}`

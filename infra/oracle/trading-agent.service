@@ -1,0 +1,22 @@
+[Unit]
+Description=Trading agent Demo console (Spring Boot)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=opc
+WorkingDirectory=/home/opc/trading-agent/backend
+EnvironmentFile=/home/opc/trading-agent/backend/.env
+Environment=SERVER_ADDRESS=0.0.0.0
+Environment=SERVER_PORT=8080
+Environment=TRADING_ENVIRONMENT=DEMO
+Environment=TRADING_OPERATIONAL_STATE=OBSERVATION
+Environment=TRADING_BROKER_ENABLED=false
+Environment=TRADING_BROKER_BASE_URL=
+ExecStart=/usr/bin/java -XX:MaxRAMPercentage=75.0 -jar /home/opc/trading-agent/backend/app.jar
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

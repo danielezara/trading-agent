@@ -15,6 +15,11 @@ data class BreakoutParameters(
     val maxPositions: Int,
     val priority: String,
 ) {
+    fun withLookbacks(entry: Int, exit: Int): BreakoutParameters = copy(
+        entryLookback = entry.coerceAtLeast(1),
+        exitLookback = exit.coerceAtLeast(1),
+    )
+
     fun canonical(): String = listOf(
         "strategy=$strategy",
         "timeframe=$timeframe",

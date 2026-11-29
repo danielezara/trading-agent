@@ -76,6 +76,35 @@ class ConfigurationService(
         created
     }
 
+    /**
+     * Immediate Demo-console cutover for budget + candle timeframe (no bar-boundary wait).
+     */
+    fun applyConsole(
+        author: String,
+        reason: String,
+        budget: BudgetPolicy,
+        timeframe: String,
+        candleCount: Int = 20,
+    ): ConfigurationVersion = synchronized(lock) {
+        validate(author, reason, budget)
+        val interval = CandleInterval.require(timeframe)
+        val count = CandleInterval.requireCount(candleCount)
+        val createdAt = clock()
+        val parameters = active().parameters.withBudget(budget).withCandleInterval(interval, count)
+        val created = build(
+            versionNumber = versions.size + 1L,
+            author = author.trim(),
+            reason = reason.trim(),
+            parameters = parameters,
+            validFromBarOpen = createdAt,
+            createdAt = createdAt,
+            supersedes = activeId,
+        )
+        versions += created
+        activeId = created.versionId
+        created
+    }
+
     fun activate(versionId: UUID, inFlightIntents: Int, at: Instant = clock()): ConfigurationVersion {
         require(inFlightIntents >= 0) { "inFlightIntents must be >= 0" }
         val blocking = List(inFlightIntents) { index ->

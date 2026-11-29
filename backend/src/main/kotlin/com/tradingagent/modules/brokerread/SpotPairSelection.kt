@@ -72,10 +72,12 @@ object SpotCatalog {
 
     fun candlesUri(id: String, timeframe: String, count: Long): URI {
         require(Regex("[1-9][0-9]{0,9}").matches(id)) { "instrument id is not a positive integer" }
-        require(timeframe == "FiveMinutes") { "candle read uses the five minute history" }
+        require(com.tradingagent.modules.configuration.CandleInterval.isAllowed(timeframe)) {
+            "candle timeframe is not supported"
+        }
         require(count in 1..100_000) { "candle count does not match the history interval" }
         val uri = URI.create(
-            "https://public-api.etoro.com/api/v1/market-data/instruments/$id/history/candles/desc/FiveMinutes/$count",
+            "https://public-api.etoro.com/api/v1/market-data/instruments/$id/history/candles/desc/$timeframe/$count",
         )
         require(uri.scheme == "https" && uri.host == "public-api.etoro.com") { "candles host is fixed" }
         require(!uri.path.contains("real") && !uri.path.contains("/feeds")) { "candle path is a market-data get" }
@@ -376,6 +378,12 @@ object SpotPairSelection {
             return Identity(reason = "ambiguous", observed = ids.joinToString(","))
         }
         if (ids.isEmpty()) {
+            // Same as whitelist: eToro often lists crypto as a bare ticker (HYPE, BNB) without EUR suffix.
+            val bare = pairs.filter { it.second.isEmpty() }
+            val bareIds = bare.map { it.first.instrumentId }.distinct()
+            if (bareIds.size == 1) {
+                return identityOf(bare.first().first)
+            }
             val other = pairs.firstOrNull { it.second.isNotEmpty() && it.second != config.quoteCurrency }
             return if (other == null) {
                 Identity(reason = "missing", observed = "quote=${config.quoteCurrency}")
@@ -383,18 +391,19 @@ object SpotPairSelection {
                 Identity(reason = "quote_absent", observed = "other=${other.first.symbol}")
             }
         }
-        val chosen = wanted.first().first
-        return Identity(
-            instrumentId = chosen.instrumentId,
-            symbol = chosen.symbol,
-            exchangeName = chosen.exchangeName,
-            hidden = chosen.hidden,
-            delisted = chosen.delisted,
-            activeInPlatform = chosen.activeInPlatform,
-            currentlyTradable = chosen.currentlyTradable,
-            exchangeOpen = chosen.exchangeOpen,
-        )
+        return identityOf(wanted.first().first)
     }
+
+    private fun identityOf(chosen: CatalogRow): Identity = Identity(
+        instrumentId = chosen.instrumentId,
+        symbol = chosen.symbol,
+        exchangeName = chosen.exchangeName,
+        hidden = chosen.hidden,
+        delisted = chosen.delisted,
+        activeInPlatform = chosen.activeInPlatform,
+        currentlyTradable = chosen.currentlyTradable,
+        exchangeOpen = chosen.exchangeOpen,
+    )
 
     private fun quoteSuffix(asset: String, symbol: String): String? {
         if (!symbol.startsWith(asset)) {

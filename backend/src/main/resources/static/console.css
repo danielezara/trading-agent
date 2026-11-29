@@ -10,7 +10,20 @@ body { margin: 0; }
 main { max-width: 72rem; margin: 0 auto; padding: 1.5rem; }
 .eyebrow { margin: 0; color: #93a0b5; letter-spacing: 0.04em; text-transform: uppercase; font-size: 0.78rem; }
 .lead { color: #93a0b5; }
-h1, h2 { margin: 0.2rem 0 0.6rem; }
+h1, h2, h3 { margin: 0.2rem 0 0.6rem; }
+.subhead { margin-top: 1rem; font-size: 1rem; color: #c5d0e0; }
+.monitor { margin-bottom: 0.85rem; }
+.monitor-line {
+  margin: 0 0 0.9rem;
+  padding: 0.55rem 0.7rem;
+  background: #0b1220;
+  border: 1px solid #243044;
+  border-radius: 8px;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 0.82rem;
+  color: #9fe7c1;
+  word-break: break-word;
+}
 .panel {
   background: #152033;
   border: 1px solid #243044;
@@ -24,12 +37,13 @@ h1, h2 { margin: 0.2rem 0 0.6rem; }
 .row, .row-between { display: flex; gap: 0.8rem; flex-wrap: wrap; align-items: end; }
 .row-between { justify-content: space-between; align-items: flex-start; }
 label { display: flex; flex-direction: column; gap: 0.25rem; color: #93a0b5; font-size: 0.85rem; }
-input {
+input, select {
   background: #0b1220;
   border: 1px solid #243044;
   border-radius: 8px;
   color: #f4f7fb;
   padding: 0.45rem 0.6rem;
+  min-width: 12rem;
 }
 button {
   background: #1fd67a;
@@ -43,23 +57,141 @@ button {
 button.danger { background: #ff5b6e; color: #fff; }
 .muted, .result { color: #93a0b5; }
 .crypto-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.8rem; }
+.watchlist-picker { align-items: end; flex-wrap: wrap; margin-bottom: 0.9rem; }
 .card {
   background: #0b1220;
   border: 1px solid #243044;
   border-radius: 12px;
   padding: 0.8rem;
 }
+.card-head { align-items: flex-start; gap: 0.5rem; margin-bottom: 0.35rem; }
 .card .symbol { margin: 0; font-weight: 700; }
 .card .order { margin: 0.2rem 0 0.5rem; color: #93a0b5; font-size: 0.85rem; }
-.chart { width: 100%; height: 5.5rem; display: block; }
+.card .pill {
+  display: inline-block;
+  margin-left: 0.35rem;
+  padding: 0.1rem 0.4rem;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: #93a0b5;
+  border: 1px solid #243044;
+  border-radius: 4px;
+  vertical-align: middle;
+}
+button.ghost {
+  background: transparent;
+  color: #ff5b6e;
+  border: 1px solid #4a2430;
+  padding: 0.3rem 0.55rem;
+  font-size: 0.75rem;
+}
+.chart { width: 100%; height: 7rem; display: block; overflow: visible; }
 .chart line { stroke: currentColor; stroke-width: 1; }
 .chart rect { fill: currentColor; }
 .chart .forming { opacity: 0.55; }
+.chart .close-label {
+  fill: #c5d0e0;
+  font-size: 7.5px;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  paint-order: stroke;
+  stroke: #0b1220;
+  stroke-width: 2px;
+}
+.chart .forming .close-label { fill: #93a0b5; font-style: italic; }
+.chart .breakout-guide {
+  stroke: #e8c547;
+  stroke-width: 1.4;
+  stroke-dasharray: 4 3;
+  fill: none;
+  opacity: 0.95;
+}
+.chart .breakout-guide.broken {
+  stroke: #1fd67a;
+}
 .up { color: #1fd67a; }
 .down { color: #ff5b6e; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 0.4rem 0.2rem; border-top: 1px solid #243044; }
 th { color: #93a0b5; font-weight: 650; }
+.source {
+  display: inline-block;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.source-bot { background: #1a3a2c; color: #1fd67a; }
+.source-manuale { background: #2a3348; color: #9ec1ff; }
+.source-sconosciuto { background: #3a2a20; color: #ffb86b; }
+.pnl-pos { color: #1fd67a; }
+.pnl-neg { color: #ff5b6e; }
+#ops-live { overflow-x: auto; }
+.ops-filters { margin: 0.75rem 0 0.9rem; align-items: end; }
+button.secondary {
+  background: #2a3348;
+  color: #f4f7fb;
+}
+.status-banner {
+  display: inline-block;
+  margin: 0.35rem 0 0.55rem;
+  padding: 0.45rem 0.85rem;
+  border-radius: 999px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+.status-banner.listening { background: #1a3a2c; color: #1fd67a; }
+.status-banner.opening { background: #1a3348; color: #9ec1ff; }
+.status-banner.closing { background: #3a2a20; color: #ffb86b; }
+.status-banner.stopped { background: #3a1a22; color: #ff5b6e; }
+.status-summary {
+  margin: 0 0 0.55rem;
+  font-size: 1.02rem;
+  color: #f4f7fb;
+  max-width: 42rem;
+}
+.status-active-line {
+  margin: 0.2rem 0 0.45rem;
+  font-size: 1.05rem;
+  color: #c5d0e0;
+}
+.active-yes { color: #1fd67a; font-size: 1.25rem; }
+.active-no { color: #ff5b6e; font-size: 1.25rem; }
+.status-facts { margin-top: 0.85rem; }
+.status-facts dd { color: #f4f7fb; line-height: 1.35; }
+.help-btn, .help-inline {
+  min-width: 1.7rem;
+  padding: 0.2rem 0.45rem;
+  font-weight: 800;
+}
+.help-inline {
+  margin-left: 0.25rem;
+  background: #2a3348;
+  color: #9ec1ff;
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+  font-size: 0.75rem;
+  vertical-align: middle;
+}
+.help-dialog {
+  border: 1px solid #243044;
+  border-radius: 14px;
+  background: #152033;
+  color: #f4f7fb;
+  max-width: min(34rem, 92vw);
+  padding: 0;
+}
+.help-dialog::backdrop { background: rgba(5, 10, 18, 0.72); }
+.help-dialog-inner { margin: 0; padding: 1rem 1.05rem 1.1rem; }
+.help-dialog-body { margin-top: 0.6rem; color: #c5d0e0; line-height: 1.45; }
+.help-dialog-body p { margin: 0 0 0.7rem; }
+.help-dialog-body strong { color: #f4f7fb; }
+.help-dialog-body code {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.85em;
+  color: #9fe7c1;
+}
 @media (max-width: 720px) {
   .facts, .crypto-grid { grid-template-columns: 1fr; }
 }

@@ -122,6 +122,36 @@ data class TradingParameters(
         )
     }
 
+    fun withCandleInterval(interval: CandleInterval.Spec, candleCount: Int = 20): TradingParameters {
+        val start = alignFloor(spotSelection.historyStart, interval.barSeconds)
+        val end = alignFloor(spotSelection.historyEnd, interval.barSeconds).coerceAtLeast(start.plusSeconds(interval.barSeconds))
+        val maxLookback = (candleCount - 1).coerceAtLeast(1)
+        return copy(
+            technical = technical.copy(
+                values = technical.values + ("decision_bar_seconds" to interval.barSeconds.toInt()),
+            ),
+            spotSelection = spotSelection.copy(
+                timeframe = interval.name,
+                barSeconds = interval.barSeconds,
+                historyStart = start,
+                historyEnd = end,
+            ),
+            breakout = breakout.copy(
+                timeframe = interval.name,
+                barSeconds = interval.barSeconds,
+            ).withLookbacks(
+                entry = breakout.entryLookback.coerceAtMost(maxLookback),
+                exit = breakout.exitLookback.coerceAtMost(maxLookback),
+            ),
+        )
+    }
+
+    private fun alignFloor(instant: java.time.Instant, barSeconds: Long): java.time.Instant {
+        val epoch = instant.epochSecond
+        val aligned = epoch - (epoch % barSeconds)
+        return java.time.Instant.ofEpochSecond(aligned)
+    }
+
     fun canonical(): String = listOf(
         "schema=$schema",
         "author=$author",
@@ -335,8 +365,9 @@ private object TradingParametersLoader {
         require(strategy == BreakoutParameters.STRATEGY_ID) { "breakout strategy is fixed" }
         val timeframe = requireText(node.getValue("timeframe"), "timeframe")
         val barSeconds = requireInt(node.getValue("bar_seconds"), "bar_seconds")
-        require(timeframe == "FiveMinutes" && barSeconds == 300) {
-            "breakout timeframe and bar_seconds must name the same five minute bar"
+        val interval = CandleInterval.require(timeframe)
+        require(barSeconds.toLong() == interval.barSeconds) {
+            "breakout timeframe and bar_seconds must name the same candle interval"
         }
         val entryLookback = requireInt(node.getValue("entry_lookback"), "entry_lookback")
         val exitLookback = requireInt(node.getValue("exit_lookback"), "exit_lookback")
@@ -375,8 +406,9 @@ private object TradingParametersLoader {
         val timeframe = requireText(node.getValue("timeframe"), "timeframe")
         val barSeconds = requireInt(node.getValue("bar_seconds"), "bar_seconds")
         require(barSeconds > 0) { "bar_seconds must be positive" }
-        require(timeframe == "FiveMinutes" && barSeconds == 300) {
-            "timeframe and bar_seconds must name the same five minute bar"
+        val interval = CandleInterval.require(timeframe)
+        require(barSeconds.toLong() == interval.barSeconds) {
+            "timeframe and bar_seconds must name the same candle interval"
         }
         val historyStart = instant(requireText(node.getValue("history_start"), "history_start"), "history_start")
         val historyEnd = instant(requireText(node.getValue("history_end"), "history_end"), "history_end")
@@ -392,7 +424,9 @@ private object TradingParametersLoader {
             "fixed_ratio needs spread_model_value and none leaves it empty"
         }
         val assets = stringList(node.getValue("assets"), "assets")
-        require(assets == SpotSelection.FIXED_ASSETS) { "spot whitelist is fixed and has no substitutes" }
+        require(assets.isNotEmpty()) { "spot whitelist must contain at least one asset" }
+        require(assets.size <= 24) { "spot whitelist supports at most 24 assets" }
+        require(assets.distinct().size == assets.size) { "spot whitelist tickers must be unique" }
         return SpotSelection(
             exchange = requireText(node.getValue("exchange"), "exchange"),
             quoteCurrency = currency(requireText(node.getValue("quote_currency"), "quote_currency")),

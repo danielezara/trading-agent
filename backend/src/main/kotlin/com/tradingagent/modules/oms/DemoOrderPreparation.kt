@@ -20,17 +20,38 @@ sealed interface DraftOutcome {
     data class Rejected(val reason: String) : DraftOutcome
 }
 
-class KillSwitch {
+class KillSwitch(
+    private val file: java.nio.file.Path = java.nio.file.Path.of("data", "kill-switch.json"),
+) {
+    @Volatile
     private var armed = false
+
+    init {
+        runCatching {
+            if (java.nio.file.Files.isRegularFile(file)) {
+                val text = java.nio.file.Files.readString(file).trim()
+                armed = text.contains("\"armed\":true") || text == "true"
+            }
+        }
+    }
 
     fun armed(): Boolean = armed
 
     fun engage() {
         armed = true
+        persist()
     }
 
     fun reset() {
         armed = false
+        persist()
+    }
+
+    private fun persist() {
+        runCatching {
+            java.nio.file.Files.createDirectories(file.parent)
+            java.nio.file.Files.writeString(file, """{"armed":$armed}""")
+        }
     }
 }
 

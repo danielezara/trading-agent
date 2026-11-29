@@ -344,6 +344,57 @@ class DecisionCycleTest {
     }
 
     @Test
+    fun `broker positions are never adopted so the bot cannot exit them`() {
+        val origin = Instant.parse("2026-11-27T10:00:00Z")
+        val at = origin.plusSeconds(300L * 21)
+        val gate = EvidenceGate()
+        val probe = CapabilityProbe(
+            evidenceGate = gate,
+            keys = {
+                DemoKeyMaterial.fromEnvironment(
+                    mapOf("ETORO_DEMO_API_KEY" to "test-api-key", "ETORO_DEMO_USER_KEY" to "test-user-key"),
+                )
+            },
+            transport = HttpGet { _, _ ->
+                InboundHttp(
+                    200,
+                    null,
+                    """{"clientPortfolio":{"credit":10.00,"accountCurrencyId":1,"positions":[{"instrumentID":100340,"units":1,"positionID":3651334106}]}}""",
+                )
+            },
+            clock = { at },
+        )
+        probe.refresh()
+        val exits = RecordingExit()
+        val book = ProgramPositions()
+        val cycle = DecisionCycle(
+            strategyEngine = StrategyEngine(),
+            ingestionPipeline = IngestionPipeline.fromClasspath(),
+            evidenceGate = gate,
+            operationalStateService = OperationalStateService(clock = { at }),
+            configurationService = ConfigurationService(),
+            auditLog = AuditLog(),
+            policyGate = PolicyGate(),
+            clock = { at },
+            capabilityProbe = probe,
+            closedBars = ClosedBarSource { ObservedBars(1, emptyList()) },
+            reportedRates = ReportedRateSource { listOf(ReportedRate("EUR", "USD", "1.09626")) },
+            entryCandidates = EntryCandidates { _, _ ->
+                listOf(ObservedInstrumentBars("100340", "crypto", breakoutBars(origin)))
+            },
+            demoEntries = RecordingEntry(),
+            demoExits = exits,
+            programPositions = book,
+            breakout = true,
+        )
+        val recorded = cycle.record()
+        assertEquals(0, recorded.programOpenPositions)
+        assertEquals(0, book.count())
+        assertEquals(0, exits.calls.size)
+        assertTrue(recorded.rule.action != "EXIT")
+    }
+
+    @Test
     fun `a missing eur usd rate does not invent an amount`() {
         val origin = Instant.parse("2026-11-27T10:00:00Z")
         val at = origin.plusSeconds(300L * 20)
@@ -789,6 +840,15 @@ class DecisionCycleTest {
         ): DemoOpenResult {
             calls += Triple(instrumentId, amount, heldInstrumentIds)
             return result
+        }
+    }
+
+    private class RecordingExit : DemoExitSubmit {
+        val calls = mutableListOf<Pair<String, String>>()
+
+        override fun close(positionId: String, instrumentId: String): DemoOpenResult {
+            calls += positionId to instrumentId
+            return DemoOpenResult("ACCEPTED", "OK", 200, "9002")
         }
     }
 

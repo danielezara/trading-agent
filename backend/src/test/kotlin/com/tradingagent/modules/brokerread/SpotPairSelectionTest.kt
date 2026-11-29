@@ -57,6 +57,21 @@ class SpotPairSelectionTest {
     }
 
     @Test
+    fun `a bare crypto ticker is enabled like the whitelist when EUR pair is absent`() {
+        val rows = select(
+            paper(),
+            SpotMode.PAPER,
+            asOf,
+            mapOf("HYPE" to observation(page(eur("HYPE", "100446")), quote(), bars(asOf, "5"))),
+        )
+        val hype = row(rows, "HYPE")
+        assertEquals("enabled", hype.outcome)
+        assertEquals("ok", hype.reason)
+        assertEquals("HYPE#100446", hype.pair)
+        assertFalse(hype.entryBlocked)
+    }
+
+    @Test
     fun `a tradable pair stays eligible when the exchange flag is closed`() {
         val closed = eur("BTCEUR", "100109", exchangeOpen = false)
         val paperRows = select(paper(), SpotMode.PAPER, asOf, mapOf("BTC" to observation(page(closed), quote(), bars(asOf, "5"))))

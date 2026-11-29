@@ -4,57 +4,139 @@
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <title>Trading agent — console Demo</title>
-  <link rel="stylesheet" th:href="@{/console.css}"/>
+  <link rel="stylesheet" th:href="@{/console.css(v=${#dates.createNow().getTime()})}"/>
 </head>
 <body>
 <main>
   <p class="eyebrow">Stack unico Kotlin · Demo eToro gratis</p>
   <h1>Console</h1>
-  <p class="lead">Lettura e operazioni solo sulla Public API Demo. Un processo: <code>./gradlew bootRun</code>.</p>
+  <p class="lead">Il bot opera solo sulla whitelist (con grafici a candele) e sul budget assegnato. Un processo: <code>./gradlew bootRun</code>.</p>
 
   <section class="panel">
-    <h2>Stato</h2>
-    <dl class="facts">
-      <div><dt>Chiavi Demo</dt><dd th:text="${keysReady} ? 'presenti' : 'mancanti'">mancanti</dd></div>
-      <div><dt>Connessa</dt><dd th:text="${connected} ? 'sì' : 'no'">no</dd></div>
-      <div><dt>Stato</dt><dd th:text="${operationalState}">OBSERVATION</dd></div>
-      <div><dt>Kill switch</dt><dd th:text="${killSwitch} ? 'inserito' : 'disinserito'">disinserito</dd></div>
-      <div><dt>Cassa</dt>
-        <dd th:if="${brokerCash != null}" th:text="${brokerCash.minorUnits} + ' ' + ${brokerCash.currency}">—</dd>
-        <dd th:if="${brokerCash == null}">non disponibile</dd>
+    <header class="row-between">
+      <h2>Cosa fa il bot</h2>
+      <div class="row" style="align-items:center;gap:0.5rem">
+        <button type="button" id="status-help-open" class="secondary help-btn" title="Spiega ogni voce">?</button>
+        <p id="bot-status-asof" class="muted" style="margin:0">Aggiornamento…</p>
+      </div>
+    </header>
+
+    <p class="status-active-line">Bot attivo?
+      <strong id="bot-active-flag" class="active-yes">—</strong>
+    </p>
+    <div id="bot-mode" class="status-banner listening">BOT ATTIVO · in ascolto</div>
+    <p id="bot-active-label" class="status-summary">Sì: il bot può aprire e chiudere da solo</p>
+
+    <dl class="facts status-facts">
+      <div>
+        <dt>Cosa sta facendo ora <button type="button" class="help-inline" data-help="summary">?</button></dt>
+        <dd id="bot-summary">Il bot guarda i grafici e aspetta un breakout sulla whitelist.</dd>
+      </div>
+      <div>
+        <dt>Posizioni del bot <button type="button" class="help-inline" data-help="owned">?</button></dt>
+        <dd id="bot-owned">Nessuna posizione aperta dal bot</dd>
+      </div>
+      <div>
+        <dt>Limiti operativi <button type="button" class="help-inline" data-help="room">?</button></dt>
+        <dd id="bot-room">—</dd>
+      </div>
+      <div>
+        <dt>Stop di perdita <button type="button" class="help-inline" data-help="stop">?</button></dt>
+        <dd id="bot-stop-label">—</dd>
+      </div>
+      <div>
+        <dt>Connessione demo <button type="button" class="help-inline" data-help="conn">?</button></dt>
+        <dd><span th:text="${connected} ? 'ok' : 'no'">ok</span> · chiavi <span th:text="${keysReady} ? 'ok' : 'mancanti'">ok</span> · cassa <span th:text="${brokerCash}">—</span></dd>
+      </div>
+      <div>
+        <dt>Alert Telegram <button type="button" class="help-inline" data-help="alerts">?</button></dt>
+        <dd id="ctl-alerts">—</dd>
       </div>
     </dl>
+
+    <h3 class="subhead">Emergenza <button type="button" class="help-inline" data-help="emergency">?</button></h3>
+    <form id="controls-form" class="row">
+      <button type="button" id="kill-engage" class="danger">STOP bot</button>
+      <button type="button" id="kill-reset">Riprendi bot</button>
+      <label>Soglia perdita max (EUR)
+        <input id="stop-threshold" placeholder="-50" />
+      </label>
+      <button type="button" id="stop-save">Salva soglia</button>
+      <button type="button" id="paper-run" class="secondary">Prova strategia (paper)</button>
+    </form>
+    <p id="controls-result" class="result" hidden></p>
+    <pre id="paper-report" class="monitor-line" hidden></pre>
+  </section>
+
+  <dialog id="status-help-dialog" class="help-dialog">
+    <form method="dialog" class="help-dialog-inner">
+      <header class="row-between">
+        <h3 id="status-help-title">Guida stato bot</h3>
+        <button type="submit" class="secondary help-btn">Chiudi</button>
+      </header>
+      <div id="status-help-body" class="help-dialog-body"></div>
+    </form>
+  </dialog>
+
+  <section class="panel">
+    <h2>Parametri bot</h2>
+    <p class="muted">Timeframe, numero candele e budget. 30s/20m sono in test: eToro potrebbe rifiutarli.</p>
+    <dl class="facts monitor" id="settings-monitor">
+      <div><dt>Timeframe</dt><dd id="mon-timeframe" th:text="${selectedTimeframeLabel} + ' (' + ${selectedTimeframe} + ')'">—</dd></div>
+      <div><dt>Bar seconds</dt><dd id="mon-bar" th:text="${selectedBarSeconds}">—</dd></div>
+      <div><dt>N. candele</dt><dd id="mon-count" th:text="${selectedCandleCount}">—</dd></div>
+      <div><dt>Budget</dt><dd id="mon-budget" th:text="${budgetAmountInput} + ' ' + ${budgetCurrencyInput}">—</dd></div>
+      <div><dt>Entry lookback</dt><dd id="mon-entry" th:text="${entryLookback}">—</dd></div>
+      <div><dt>Exit lookback</dt><dd id="mon-exit" th:text="${exitLookback}">—</dd></div>
+    </dl>
+    <p class="monitor-line" id="settings-summary" th:text="${settingsSummary}">—</p>
+    <form id="settings-form" class="row">
+      <label>Candela
+        <select name="timeframe" id="timeframe-select" required>
+          <option th:each="i : ${candleIntervals}"
+                  th:value="${i.name}"
+                  th:selected="${i.name == selectedTimeframe}"
+                  th:text="${i.label + (i.etoroDocumented ? '' : ' · test')}">15 minuti</option>
+        </select>
+      </label>
+      <label>N. candele
+        <select name="candleCount" id="candle-count-select" required>
+          <option th:each="n : ${candleCounts}"
+                  th:value="${n}"
+                  th:selected="${n == selectedCandleCount}"
+                  th:text="${n}">20</option>
+        </select>
+      </label>
+      <label>Budget
+        <input name="budgetAmount" id="budget-amount" required th:value="${budgetAmountInput}" placeholder="500.00"/>
+      </label>
+      <label>Valuta
+        <input name="budgetCurrency" id="budget-currency" required maxlength="3" th:value="${budgetCurrencyInput}" placeholder="EUR"/>
+      </label>
+      <button type="submit">Salva</button>
+    </form>
+    <p id="settings-result" class="result" hidden></p>
   </section>
 
   <section class="panel">
-    <h2>Posizioni aperte</h2>
-    <table th:if="${!positions.isEmpty()}">
-      <thead>
-      <tr><th>Position</th><th>Instrument</th><th>Qty</th><th>Valore</th><th></th></tr>
-      </thead>
-      <tbody>
-      <tr th:each="p : ${positions}">
-        <td th:text="${p.positionId} ?: '—'">—</td>
-        <td th:text="${p.instrumentId}">0</td>
-        <td th:text="${p.quantity} ?: '—'">—</td>
-        <td th:if="${p.value != null}" th:text="${p.value.minorUnits} + ' ' + ${p.value.currency}">—</td>
-        <td th:if="${p.value == null}">—</td>
-        <td>
-          <button type="button" class="danger"
-                  th:if="${p.positionId != null}"
-                  th:attr="data-position-id=${p.positionId}"
-                  onclick="closePosition(this.dataset.positionId)">Chiudi</button>
-        </td>
-      </tr>
-      </tbody>
-    </table>
-    <p th:if="${positions.isEmpty()}">Nessuna posizione.</p>
+    <h2>Posizioni aperte del bot</h2>
+    <p class="muted">Solo whitelist crypto. Aggiornamento automatico ogni pochi secondi.</p>
+    <p id="positions-asof" class="muted">Lettura posizioni…</p>
+    <div id="positions-live"></div>
   </section>
 
   <section class="panel">
     <h2>Apri posizione Demo</h2>
+    <p class="muted">Solo ticker della whitelist.</p>
     <form id="open-form" class="row">
-      <label>Instrument ID <input name="instrumentId" required placeholder="100109"/></label>
+      <label>Whitelist
+        <select name="instrumentId" id="instrument-select" required>
+          <option value="" disabled selected>Scegli un ticker</option>
+          <option th:each="c : ${whitelistChoices}"
+                  th:value="${c.instrumentId}"
+                  th:text="${c.ticker + ' · ' + c.symbol + ' #' + c.instrumentId}">BTC</option>
+        </select>
+      </label>
       <label>Importo <input name="amount" required placeholder="50.00"/></label>
       <button type="submit">Apri long</button>
     </form>
@@ -63,12 +145,83 @@
 
   <section class="panel">
     <header class="row-between">
-      <h2>Whitelist crypto</h2>
+      <h2>Portafoglio bot</h2>
+      <p id="bot-pnl-asof" class="muted">Aggiornamento PnL…</p>
+    </header>
+    <dl class="facts">
+      <div><dt>Assegnato al bot</dt><dd id="bot-assigned" th:text="${assignedBudget}">—</dd></div>
+      <div><dt>Valore posizioni aperte</dt><dd id="bot-value" th:text="${botValue}">—</dd></div>
+      <div><dt>Rendimento aggregato <span class="muted">(chiuse + aperte, live 5s)</span></dt><dd id="bot-return" th:text="${portfolioReturn}">—</dd></div>
+      <div><dt>Rendimento posizioni chiuse</dt><dd id="bot-realized">—</dd></div>
+      <div><dt>Rendimento posizioni aperte <span class="muted">(live 5s)</span></dt><dd id="bot-unrealized">—</dd></div>
+    </dl>
+    <h3 class="subhead">Posizioni aperte</h3>
+    <div id="holdings-live"></div>
+  </section>
+
+  <section class="panel">
+    <header class="row-between">
+      <h2>Whitelist</h2>
       <p id="whitelist-asof" class="muted">Aggiornamento indipendente…</p>
     </header>
+    <p class="muted">Cerca un ticker (consigliato) o sfoglia la categoria Crypto; ogni strumento in whitelist ha il grafico a candele.</p>
+    <form id="watchlist-picker" class="row watchlist-picker">
+      <label>Categoria
+        <select id="instrument-type" name="typeId">
+          <option value="10" selected>Crypto</option>
+          <option value="6">ETF</option>
+          <option value="5">Stocks</option>
+          <option value="4">Indices</option>
+          <option value="2">Commodity</option>
+          <option value="1">Forex</option>
+        </select>
+      </label>
+      <label>Cerca
+        <input id="instrument-query" name="q" placeholder="BTC, NVDA, SPY…" autocomplete="off"/>
+      </label>
+      <label>Strumento
+        <select id="catalog-select" name="instrument" required>
+          <option value="" disabled selected>Digita un ticker per cercare</option>
+        </select>
+      </label>
+      <button type="submit">Aggiungi</button>
+    </form>
+    <p id="watchlist-result" class="result" hidden></p>
     <div id="crypto-grid" class="crypto-grid"></div>
   </section>
+
+  <section class="panel">
+    <header class="row-between">
+      <h2>Operazioni</h2>
+      <p id="ops-asof" class="muted">Lettura operazioni…</p>
+    </header>
+    <p class="muted">Aperture, chiusure, profitti e perdite. La colonna Origine indica se l’ordine è del bot o manuale dalla console.</p>
+    <form id="ops-filters" class="row ops-filters">
+      <label>Tipo
+        <select id="ops-filter-tipo">
+          <option value="">Tutti</option>
+        </select>
+      </label>
+      <label>Origine
+        <select id="ops-filter-origine">
+          <option value="">Tutte</option>
+        </select>
+      </label>
+      <label>Strumento
+        <select id="ops-filter-strumento">
+          <option value="">Tutti</option>
+        </select>
+      </label>
+      <label>Esito
+        <select id="ops-filter-esito">
+          <option value="">Tutti</option>
+        </select>
+      </label>
+      <button type="button" id="ops-export" class="secondary">Esporta Excel</button>
+    </form>
+    <div id="ops-live"></div>
+  </section>
 </main>
-<script th:src="@{/console.js}"></script>
+<script th:src="@{/console.js(v=${#dates.createNow().getTime()})}"></script>
 </body>
 </html>

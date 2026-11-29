@@ -42,8 +42,6 @@ object DemoClosedBars {
     const val CANDLE_COUNT: Int = 30
     const val BAR_SECONDS: Long = 300
     private const val PRICE_SCALE: Int = 8
-    private const val CANDLES: String =
-        "https://public-api.etoro.com/api/v1/market-data/instruments/%s/history/candles/desc/FiveMinutes/30"
     private val mapper: ObjectMapper = ObjectMapper()
         .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
     private val instrumentId = Regex("[1-9][0-9]{0,9}")
@@ -101,28 +99,37 @@ object DemoClosedBars {
         id: String,
         now: Instant,
         sleep: (Duration) -> Unit = {},
+        timeframe: String = INTERVAL,
+        barSeconds: Long = BAR_SECONDS,
+        candleCount: Int = CANDLE_COUNT,
     ): List<ObservedBar> {
         if (!validId(id)) {
             return emptyList()
         }
-        val body = fetch(transport, material, id, sleep) ?: return emptyList()
-        return select(parse(body), now)
+        val body = fetch(transport, material, id, sleep, timeframe, candleCount) ?: return emptyList()
+        return select(parse(body, timeframe, barSeconds), now)
     }
 
-    fun candlesUri(id: String): URI {
+    fun candlesUri(id: String, timeframe: String = INTERVAL, candleCount: Int = CANDLE_COUNT): URI {
         require(validId(id)) { "instrument id is not a positive integer" }
-        val uri = URI.create(CANDLES.format(id))
+        require(com.tradingagent.modules.configuration.CandleInterval.isAllowed(timeframe)) {
+            "candle timeframe is not supported"
+        }
+        require(candleCount in 1..1_000) { "candle count out of range" }
+        val uri = URI.create(
+            "https://public-api.etoro.com/api/v1/market-data/instruments/$id/history/candles/desc/$timeframe/$candleCount",
+        )
         require(uri.scheme == "https") { "candles require https" }
         require(uri.host == "public-api.etoro.com") { "candles host is fixed" }
-        require(uri.path == "/api/v1/market-data/instruments/$id/history/candles/desc/$INTERVAL/$CANDLE_COUNT") {
-            "candles path is the five minute history"
+        require(uri.path == "/api/v1/market-data/instruments/$id/history/candles/desc/$timeframe/$candleCount") {
+            "candles path is the configured history"
         }
         require(!uri.path.contains("real")) { "real trading path is forbidden" }
         require(!uri.path.contains("/feeds")) { "news and social feeds are not read" }
         return uri
     }
 
-    fun parse(body: String): List<ObservedBar> {
+    fun parse(body: String, timeframe: String = INTERVAL, barSeconds: Long = BAR_SECONDS): List<ObservedBar> {
         if (body.isBlank()) {
             return emptyList()
         }
@@ -135,7 +142,7 @@ object DemoClosedBars {
             return emptyList()
         }
         val interval = root.get("interval")?.takeIf { it.isTextual }?.asText()
-        if (interval != null && interval != INTERVAL) {
+        if (interval != null && interval != timeframe) {
             return emptyList()
         }
         val groups = root.get("candles")
@@ -146,7 +153,7 @@ object DemoClosedBars {
         groups.forEach { group ->
             val rows = group.get("candles")
             if (rows != null && rows.isArray) {
-                rows.forEach { row -> readBar(row)?.let { parsed += it } }
+                rows.forEach { row -> readBar(row, barSeconds)?.let { parsed += it } }
             }
         }
         return parsed
@@ -183,8 +190,10 @@ object DemoClosedBars {
         material: DemoKeyMaterial,
         id: String,
         sleep: (Duration) -> Unit,
+        timeframe: String = INTERVAL,
+        candleCount: Int = CANDLE_COUNT,
     ): String? {
-        val uri = candlesUri(id)
+        val uri = candlesUri(id, timeframe, candleCount)
         val first = try {
             transport.get(uri, material.headers())
         } catch (_: Exception) {
@@ -211,7 +220,7 @@ object DemoClosedBars {
         return response.body
     }
 
-    private fun readBar(node: JsonNode): ObservedBar? {
+    private fun readBar(node: JsonNode, barSeconds: Long = BAR_SECONDS): ObservedBar? {
         if (!node.isObject) {
             return null
         }
@@ -224,7 +233,7 @@ object DemoClosedBars {
         if (low < 0 || close < low || high < close) {
             return null
         }
-        return ObservedBar(start, start.plusSeconds(BAR_SECONDS), close, high, low)
+        return ObservedBar(start, start.plusSeconds(barSeconds), close, high, low)
     }
 
     private fun price(node: JsonNode?): Long? {

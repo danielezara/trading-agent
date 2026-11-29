@@ -45,7 +45,25 @@ class BreakoutLiveTest {
     }
 
     @Test
-    fun `an exit on a pair that is no longer enabled is not a buy`() {
+    fun `an exit on a held pair becomes an orderable flat exit`() {
+        val bars = listOf(bar(0, 100, 110, 90), bar(300, 80, 100, 70))
+        val decision = BreakoutLive.decide(
+            input(
+                candidates = listOf(instrument("100109", bars)),
+                openIds = setOf("100109"),
+                enabled = setOf("100109"),
+                exitLookback = 1,
+            ),
+        )
+        assertEquals("EXIT", decision.action)
+        assertEquals("FLAT", decision.direction)
+        assertEquals("100109", decision.instrumentId)
+        assertEquals(BreakoutStrategy.CHANNEL_LOW, decision.reason)
+        assertTrue(decision.orderable)
+    }
+
+    @Test
+    fun `an exit on a held pair that is no longer enabled still closes`() {
         val bars = listOf(bar(0, 100, 110, 90), bar(300, 80, 100, 70))
         val decision = BreakoutLive.decide(
             input(
@@ -55,9 +73,10 @@ class BreakoutLiveTest {
                 exitLookback = 1,
             ),
         )
-        assertEquals("NO-TRADE", decision.action)
+        assertEquals("EXIT", decision.action)
+        assertEquals("FLAT", decision.direction)
         assertEquals(BreakoutStrategy.CHANNEL_LOW, decision.reason)
-        assertFalse(decision.orderable)
+        assertTrue(decision.orderable)
     }
 
     private fun input(

@@ -6,9 +6,12 @@ import com.tradingagent.modules.brokerread.CapabilityProbe
 import com.tradingagent.modules.brokerread.ClosedBarSource
 import com.tradingagent.modules.brokerread.DemoEntrySubmit
 import com.tradingagent.modules.brokerread.DemoOpenResult
+import com.tradingagent.modules.brokerread.DemoOperation
 import com.tradingagent.modules.brokerread.EntryCandidates
 import com.tradingagent.modules.brokerread.EuroFxRead
 import com.tradingagent.modules.brokerread.ObservedBars
+import com.tradingagent.modules.brokerread.OperationAction
+import com.tradingagent.modules.brokerread.OperationSource
 import com.tradingagent.modules.brokerread.ReportedRateSource
 import com.tradingagent.modules.brokerread.ObservedInstrumentBars
 import com.tradingagent.modules.configuration.ConfigurationService
@@ -72,6 +75,7 @@ class DecisionCycle(
     private val entriesBlocked: () -> Boolean = { false },
     private val entryCandidates: EntryCandidates = EntryCandidates { _, _ -> emptyList() },
     private val demoEntries: DemoEntrySubmit = DemoEntrySubmit { _, _, _, _ -> DemoOpenResult("NOT_SENT", "UNWIRED") },
+    private val demoExits: DemoExitSubmit = DemoExitSubmit { _, _ -> DemoOpenResult("NOT_SENT", "UNWIRED") },
     private val programPositions: ProgramPositions = ProgramPositions(),
     private val breakout: Boolean = false,
 ) {
@@ -117,17 +121,25 @@ class DecisionCycle(
             null
         } ?: ObservedBars(0, emptyList())
         storedBars = observed.instruments
-        if (breakout) {
-            val size = configuration.parameters.breakout.positionSizeMinor
-            observed.blockedEntryIds.forEach { instrumentId -> programPositions.note(instrumentId, size) }
-        }
+        // Bot book = only what this process opened. Broker positions never get adopted.
+        val specialBlockedIds = if (breakout) observed.blockedEntryIds else emptySet()
+        val observedHeld = observed.instruments.map { it.instrumentId }.filter { it.isNotBlank() }.toSet()
         val programHeld = programPositions.ids()
         val candidates = try {
-            entryCandidates.load(at, programHeld)
+            entryCandidates.load(at, programHeld + specialBlockedIds + observedHeld)
         } catch (_: Exception) {
             emptyList()
         }
-        val held = observed.instruments.map { it.instrumentId }.filter { it.isNotBlank() }.toSet() + programHeld
+        val probed = capabilityProbe.refreshIfStale(java.time.Duration.ofSeconds(15))
+        val brokerIds = probed.positions.orEmpty().map { it.instrumentId }.filter { it.isNotBlank() }.toSet()
+        // Drop ghosts: bot ACCEPTED opens that never appeared (or vanished) on eToro, after a short grace.
+        if (probed.connected) {
+            programPositions.syncBroker(brokerIds, at)
+        }
+        val openBotIds = programPositions.ids()
+        // Entry may not reopen broker/observed holdings; EXIT only uses openBotIds.
+        val entryBlockedIds = specialBlockedIds + brokerIds + observedHeld
+        val entryHeld = openBotIds + entryBlockedIds
         val rates = try {
             reportedRates.load().map { rate ->
                 PayloadRate(rate.currency, rate.displayCurrency, rate.rate)
@@ -154,7 +166,7 @@ class DecisionCycle(
             investedMinor = programInvested,
             // Il feed non assegna un settore comune: il tetto di settore non accorpa nomi diversi.
             sectorInvestedMinor = 0,
-            heldInstrumentIds = held,
+            heldInstrumentIds = entryHeld,
         )
         val lossBlocksEntries = BudgetLoss.blocksNewEntries(
             observed.bookLossMinor,
@@ -163,14 +175,15 @@ class DecisionCycle(
             rates,
         )
         val rule = if (breakout) {
-            val enabled = candidates.filter { it.entryAllowed }.map { it.instrumentId }.toSet() + observed.blockedEntryIds
+            val enabled = candidates.filter { it.entryAllowed }.map { it.instrumentId }.toSet() + openBotIds
             val input = BreakoutCycleInput(
                 candidates = book.instruments,
-                openIds = observed.blockedEntryIds,
+                openIds = openBotIds,
                 enabledIds = enabled,
                 parameters = configuration.parameters.breakout,
                 entriesBlocked = entriesBlocked(),
                 lossBlocksEntries = lossBlocksEntries,
+                entryBlockedIds = entryBlockedIds,
             )
             breakoutSignals = BreakoutLive.signals(input)
                 .joinToString(",") { "${it.instrumentId}:${it.action}" }
@@ -185,12 +198,17 @@ class DecisionCycle(
             )
         }
         val closedBarCount = book.instruments
-            .filter { it.instrumentId !in held }
+            .filter { it.instrumentId !in entryHeld }
             .maxOfOrNull { it.bars.size } ?: 0
-        if (rule.action == "ENTER") {
-            check(rule.orderable && rule.direction == "LONG") { "un ingresso della regola è long e inviabile" }
-        } else {
-            check(!rule.orderable) { "solo un ingresso nuovo può essere inviabile" }
+        when (rule.action) {
+            "ENTER" -> check(rule.orderable && rule.direction == "LONG") { "un ingresso della regola è long e inviabile" }
+            "EXIT" -> {
+                check(rule.orderable && rule.direction == "FLAT") { "un'uscita della regola è flat e inviabile" }
+                check(rule.instrumentId != null && rule.instrumentId in openBotIds) {
+                    "il bot può chiudere solo posizioni aperte da lui"
+                }
+            }
+            else -> check(!rule.orderable) { "solo ingresso o uscita possono essere inviabili" }
         }
         if (!breakout && closedBarCount < configuration.parameters.technical.int("regime_atr_bars")) {
             check(rule.action == "NO-TRADE") {
@@ -222,9 +240,26 @@ class DecisionCycle(
         val news = assessment.channels.firstOrNull { it.channel == "news" }
         val macro = assessment.channels.firstOrNull { it.channel == "macro" }
         val fundamentals = assessment.channels.firstOrNull { it.channel == "fundamentals" }
-        val demoEntry = demoEntry(rule, rates, held, candidates)
-        if (demoEntry.status == "ACCEPTED" && rule.instrumentId != null && rule.notionalMinor != null) {
-            programPositions.note(rule.instrumentId, rule.notionalMinor)
+        val demoTrade = when (rule.action) {
+            "ENTER" -> {
+                val opened = demoEntry(rule, rates, entryHeld, candidates)
+                if (opened.status == "ACCEPTED" && rule.instrumentId != null && rule.notionalMinor != null) {
+                    programPositions.note(
+                        rule.instrumentId,
+                        rule.notionalMinor,
+                        pendingUntil = at.plusSeconds(90),
+                    )
+                }
+                opened
+            }
+            "EXIT" -> {
+                val closed = demoExit(rule, openBotIds)
+                if (closed.status == "ACCEPTED" && rule.instrumentId != null) {
+                    programPositions.drop(rule.instrumentId)
+                }
+                closed
+            }
+            else -> DemoOpenResult("NOT_SENT", rule.reason)
         }
         val payload = decisionPayload(
             outcome,
@@ -240,10 +275,10 @@ class DecisionCycle(
             bookLossMinor = observed.bookLossMinor,
             bookLossCurrency = observed.bookLossCurrency.orEmpty(),
             lossBlocksEntries = lossBlocksEntries,
-            demoStatus = demoEntry.status,
-            demoReason = demoEntry.reason,
-            demoHttpStatus = demoEntry.httpStatus,
-            demoOrderId = demoEntry.orderId.orEmpty(),
+            demoStatus = demoTrade.status,
+            demoReason = demoTrade.reason,
+            demoHttpStatus = demoTrade.httpStatus,
+            demoOrderId = demoTrade.orderId.orEmpty(),
         )
         val auditEvent = auditLog.append(
             occurredAt = at,
@@ -266,7 +301,7 @@ class DecisionCycle(
             observed.bookLossMinor,
             observed.bookLossCurrency,
             lossBlocksEntries,
-            demoEntry,
+            demoTrade,
             programPositions.count(),
             programPositions.investedMinor(),
         )
@@ -293,6 +328,23 @@ class DecisionCycle(
         }
         val leverage = if (candidates.firstOrNull { it.instrumentId == rule.instrumentId }?.includeLeverage == true) 1 else null
         return demoEntries.submit(rule.instrumentId, amount, held, leverage)
+    }
+
+    private fun demoExit(rule: RuleDecision, ownedIds: Set<String>): DemoOpenResult {
+        if (rule.action != "EXIT" || !rule.orderable || rule.instrumentId == null) {
+            return DemoOpenResult("NOT_SENT", rule.reason)
+        }
+        if (rule.instrumentId !in ownedIds) {
+            return DemoOpenResult("NOT_SENT", "NOT_BOT_POSITION")
+        }
+        if (entriesBlocked()) {
+            return DemoOpenResult("NOT_SENT", "KILL_SWITCH")
+        }
+        val held = capabilityProbe.refresh().positions.orEmpty()
+            .firstOrNull { it.instrumentId == rule.instrumentId }
+            ?: return DemoOpenResult("NOT_SENT", "POSITION_UNKNOWN")
+        val positionId = held.positionId ?: return DemoOpenResult("NOT_SENT", "POSITION_UNKNOWN")
+        return demoExits.close(positionId, held.instrumentId)
     }
 
     companion object {
@@ -366,14 +418,20 @@ class DecisionCycle(
     }
 }
 
-class ProgramPositions(seed: Map<String, Long> = emptyMap()) {
+class ProgramPositions(
+    seed: Map<String, Long> = emptyMap(),
+    private val store: java.nio.file.Path? = null,
+) {
     private val notionals = linkedMapOf<String, Long>()
+    private val pendingUntil = linkedMapOf<String, Instant>()
+    private val mapper = com.fasterxml.jackson.module.kotlin.jacksonObjectMapper()
 
     init {
         seed.forEach { (instrumentId, notionalMinor) ->
             require(instrumentId.isNotBlank() && notionalMinor > 0) { "una posizione del programma ha un nominale positivo" }
             notionals.putIfAbsent(instrumentId, notionalMinor)
         }
+        loadStore()
     }
 
     fun ids(): Set<String> = notionals.keys.toSet()
@@ -382,11 +440,67 @@ class ProgramPositions(seed: Map<String, Long> = emptyMap()) {
 
     fun investedMinor(): Long = notionals.values.sum()
 
-    fun note(instrumentId: String, notionalMinor: Long) {
+    fun snapshot(): Map<String, Long> = notionals.toMap()
+
+    fun note(instrumentId: String, notionalMinor: Long, pendingUntil: Instant? = null) {
         if (instrumentId.isBlank() || notionalMinor <= 0) {
             return
         }
         notionals.putIfAbsent(instrumentId, notionalMinor)
+        if (pendingUntil != null) {
+            this.pendingUntil[instrumentId] = pendingUntil
+        }
+        persist()
+    }
+
+    fun drop(instrumentId: String) {
+        notionals.remove(instrumentId)
+        pendingUntil.remove(instrumentId)
+        persist()
+    }
+
+    /** Keep bot-owned ids present on the broker; allow a short pending window after ACCEPTED opens. */
+    fun syncBroker(brokerIds: Set<String>, now: Instant) {
+        var changed = false
+        notionals.keys.toList().forEach { id ->
+            if (id in brokerIds) {
+                pendingUntil.remove(id)
+                return@forEach
+            }
+            val grace = pendingUntil[id]
+            if (grace == null || !now.isBefore(grace)) {
+                notionals.remove(id)
+                pendingUntil.remove(id)
+                changed = true
+            }
+        }
+        if (changed) {
+            persist()
+        }
+    }
+
+    private fun loadStore() {
+        val path = store ?: return
+        if (!java.nio.file.Files.isRegularFile(path)) {
+            return
+        }
+        runCatching {
+            val raw = mapper.readTree(java.nio.file.Files.readString(path))
+            raw.fields().forEachRemaining { (id, node) ->
+                val minor = node.asLong(0)
+                if (id.isNotBlank() && minor > 0) {
+                    notionals.putIfAbsent(id, minor)
+                }
+            }
+        }
+    }
+
+    private fun persist() {
+        val path = store ?: return
+        runCatching {
+            java.nio.file.Files.createDirectories(path.parent)
+            java.nio.file.Files.writeString(path, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(notionals))
+        }
     }
 
     companion object {
@@ -395,5 +509,50 @@ class ProgramPositions(seed: Map<String, Long> = emptyMap()) {
 
         /** AAPL, ordine 397030666, 75,00 EUR. Conta nel budget e non si riapre. */
         fun withOpenedBook(): ProgramPositions = ProgramPositions(mapOf(OPENED_INSTRUMENT to OPENED_NOTIONAL_MINOR))
+
+        /**
+         * Restore only positions this bot opened (journal BOT OPEN), never broker-adopted rows.
+         * A later CLOSE for the same instrument clears ownership.
+         */
+        fun ownedByBot(
+            rows: List<DemoOperation>,
+            defaultNotionalMinor: Long,
+            store: java.nio.file.Path? = java.nio.file.Path.of("data", "bot-owned-positions.json"),
+        ): ProgramPositions {
+            val seed = linkedMapOf<String, Long>()
+            rows.mapNotNull { it.instrumentId }.distinct().forEach { id ->
+                val forId = rows.filter { it.instrumentId == id }
+                val lastOpen = forId
+                    .filter {
+                        it.action == OperationAction.OPEN &&
+                            it.source == OperationSource.BOT &&
+                            it.status == "ACCEPTED" &&
+                            it.reason != "ADOTTATA"
+                    }
+                    .maxByOrNull { it.at }
+                    ?: return@forEach
+                val lastCloseAt = forId
+                    .filter { it.action == OperationAction.CLOSE }
+                    .maxOfOrNull { it.at }
+                if (lastCloseAt != null && lastCloseAt >= lastOpen.at) {
+                    return@forEach
+                }
+                seed[id] = notionalMinor(lastOpen.amount) ?: defaultNotionalMinor
+            }
+            return ProgramPositions(seed, store = store)
+        }
+
+        private fun notionalMinor(amount: String?): Long? {
+            if (amount.isNullOrBlank()) {
+                return null
+            }
+            val raw = amount.trim().substringBefore(" ").trim()
+            val dollars = raw.toBigDecimalOrNull() ?: return null
+            return dollars.movePointRight(2).setScale(0, java.math.RoundingMode.HALF_UP).longValueExact().takeIf { it > 0 }
+        }
     }
+}
+
+fun interface DemoExitSubmit {
+    fun close(positionId: String, instrumentId: String): DemoOpenResult
 }

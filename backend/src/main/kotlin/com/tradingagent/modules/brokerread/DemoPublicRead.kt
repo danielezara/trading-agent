@@ -23,7 +23,10 @@ fun interface HttpGet {
     fun get(uri: URI, headers: Map<String, String>): InboundHttp
 }
 
-class JdkHttpGet : HttpGet {
+class JdkHttpGet(
+    private val requestTimeout: Duration = Duration.ofSeconds(5),
+    private val maxBodyChars: Int = DEFAULT_MAX_BODY_CHARS,
+) : HttpGet {
     private val client: HttpClient = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(5))
         .followRedirects(HttpClient.Redirect.NEVER)
@@ -31,7 +34,7 @@ class JdkHttpGet : HttpGet {
 
     override fun get(uri: URI, headers: Map<String, String>): InboundHttp {
         val builder = HttpRequest.newBuilder(uri)
-            .timeout(Duration.ofSeconds(5))
+            .timeout(requestTimeout)
             .GET()
             .header("Accept", "application/json")
         headers.forEach { (name, value) -> builder.header(name, value) }
@@ -42,12 +45,18 @@ class JdkHttpGet : HttpGet {
         return InboundHttp(
             status = response.statusCode(),
             retryAfterSeconds = retryAfter,
-            body = if (body.length > MAX_BODY_CHARS) "" else body,
+            body = if (body.length > maxBodyChars) "" else body,
         )
     }
 
-    private companion object {
-        const val MAX_BODY_CHARS: Int = 2_000_000
+    companion object {
+        const val DEFAULT_MAX_BODY_CHARS: Int = 2_000_000
+        const val CATALOG_MAX_BODY_CHARS: Int = 8_000_000
+
+        fun forCatalog(): JdkHttpGet = JdkHttpGet(
+            requestTimeout = Duration.ofSeconds(20),
+            maxBodyChars = CATALOG_MAX_BODY_CHARS,
+        )
     }
 }
 
@@ -81,6 +90,7 @@ data class ObservedPosition(
     val value: Money?,
     val initialDollarsMinor: Long? = null,
     val positionId: String? = null,
+    val unrealizedPnlMinor: Long? = null,
 )
 
 data class ObservedOrder(
@@ -110,6 +120,7 @@ sealed interface ReadOutcome {
 
 object DemoPortfolioRead {
     val ENDPOINT: URI = URI.create("https://public-api.etoro.com/api/v1/trading/info/demo/portfolio")
+    val PNL_ENDPOINT: URI = URI.create("https://public-api.etoro.com/api/v1/trading/info/demo/pnl")
     private val mapper: ObjectMapper = ObjectMapper()
         .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
 
@@ -117,11 +128,12 @@ object DemoPortfolioRead {
         transport: HttpGet,
         material: DemoKeyMaterial,
         sleep: (Duration) -> Unit = {},
+        endpoint: URI = ENDPOINT,
     ): ReadOutcome {
-        require(ENDPOINT.path.contains("/demo/")) { "demo read path is required" }
-        require(!ENDPOINT.path.contains("/real/")) { "real trading path is forbidden" }
+        require(endpoint.path.contains("/demo/")) { "demo read path is required" }
+        require(!endpoint.path.contains("/real/")) { "real trading path is forbidden" }
         val first = try {
-            transport.get(ENDPOINT, material.headers())
+            transport.get(endpoint, material.headers())
         } catch (_: Exception) {
             return ReadOutcome.Unverified("TRANSPORT")
         }
@@ -130,7 +142,7 @@ object DemoPortfolioRead {
             if (delay != null && delay in 0..2) {
                 sleep(Duration.ofSeconds(delay))
                 try {
-                    transport.get(ENDPOINT, material.headers())
+                    transport.get(endpoint, material.headers())
                 } catch (_: Exception) {
                     return ReadOutcome.Unverified("TRANSPORT")
                 }
@@ -289,8 +301,18 @@ object DemoPortfolioRead {
             val value = if (currency != null && amount != null && amount >= 0) Money(amount, currency) else null
             val opened = minor(item.get("initialAmountInDollars"))?.takeIf { it >= 0 }
             val positionId = instrumentId(field(item, listOf("positionID", "positionId")))
-            ObservedPosition(instrumentId, units, value, opened, positionId)
+            val pnl = positionPnlMinor(item)
+            ObservedPosition(instrumentId, units, value, opened, positionId, pnl)
         }
+    }
+
+    private fun positionPnlMinor(item: JsonNode): Long? {
+        minor(field(item, listOf("pnL", "pnl", "netProfit")))?.let { return it }
+        val nested = item.get("unrealizedPnL") ?: return null
+        if (nested.isObject) {
+            return minor(field(nested, listOf("pnL", "pnl")))
+        }
+        return minor(nested)
     }
 
     private fun instrumentId(node: JsonNode?): String? {

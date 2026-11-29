@@ -9,6 +9,8 @@ data class BreakoutCycleInput(
     val parameters: BreakoutParameters,
     val entriesBlocked: Boolean,
     val lossBlocksEntries: Boolean,
+    /** Blocks new entries only; never enables EXIT (unlike openIds). */
+    val entryBlockedIds: Set<String> = emptySet(),
 )
 
 object BreakoutLive {
@@ -31,8 +33,12 @@ object BreakoutLive {
             enabledIds = input.enabledIds,
         )
         if (signals.isEmpty()) {
-            val reason = if (input.openIds.isEmpty()) BreakoutStrategy.HISTORY else BreakoutStrategy.EXISTING_POSITION
-            return none(input.openIds.minOrNull(), reason)
+            val reason = if (input.openIds.isEmpty() && input.entryBlockedIds.isEmpty()) {
+                BreakoutStrategy.HISTORY
+            } else {
+                BreakoutStrategy.EXISTING_POSITION
+            }
+            return none(input.openIds.minOrNull() ?: input.entryBlockedIds.minOrNull(), reason)
         }
         val decisions = BreakoutStrategy.allocate(signals, account, params)
         val chosen = decisions.firstOrNull { it.signal.action == BreakoutStrategy.ENTER && it.authorization.approved }
@@ -50,9 +56,20 @@ object BreakoutLive {
         if (blocked != null) {
             return none(blocked.signal.instrumentId, "${blocked.signal.reason}/${blocked.authorization.reason}")
         }
-        val exit = decisions.firstOrNull { it.signal.action == BreakoutStrategy.EXIT }
+        val exit = decisions.firstOrNull { it.signal.action == BreakoutStrategy.EXIT && it.authorization.approved }
+            ?: decisions.firstOrNull { it.signal.action == BreakoutStrategy.EXIT }
+        if (exit != null && exit.authorization.approved) {
+            return RuleDecision(
+                action = "EXIT",
+                instrumentId = exit.signal.instrumentId,
+                direction = "FLAT",
+                notionalMinor = null,
+                orderable = true,
+                reason = exit.signal.reason,
+            )
+        }
         if (exit != null) {
-            return none(exit.signal.instrumentId, exit.signal.reason)
+            return none(exit.signal.instrumentId, "${exit.signal.reason}/${exit.authorization.reason}")
         }
         val hold = decisions.firstOrNull()
         return none(hold?.signal?.instrumentId, hold?.signal?.reason ?: BreakoutStrategy.NONE)

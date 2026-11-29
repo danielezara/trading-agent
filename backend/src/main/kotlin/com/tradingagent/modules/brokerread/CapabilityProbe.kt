@@ -58,7 +58,19 @@ class CapabilityProbe(
             evidenceGate.recordBrokerRead(EvidenceStatus.UNVERIFIED)
             ProbeSnapshot(false, clock(), "KEYS_MISSING", null, null, null, null)
         } else {
-            when (val outcome = DemoPortfolioRead.execute(transport, material, sleep)) {
+            when (
+                val outcome = when (
+                    val pnl = DemoPortfolioRead.execute(
+                        transport,
+                        material,
+                        sleep,
+                        endpoint = DemoPortfolioRead.PNL_ENDPOINT,
+                    )
+                ) {
+                    is ReadOutcome.Pass -> pnl
+                    else -> DemoPortfolioRead.execute(transport, material, sleep)
+                }
+            ) {
                 is ReadOutcome.Pass -> {
                     evidenceGate.recordBrokerRead(EvidenceStatus.PASS)
                     ProbeSnapshot(

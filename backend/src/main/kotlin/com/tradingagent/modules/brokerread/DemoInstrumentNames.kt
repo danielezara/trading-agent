@@ -104,6 +104,8 @@ class DemoInstrumentNameRead(
     private val transport: HttpGet,
     private val sleep: (Duration) -> Unit = {},
 ) : InstrumentNameRead {
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     override fun read(instrumentIds: List<String>): Map<String, String>? {
         val material = keys() ?: return null
         val ids = instrumentIds
@@ -114,6 +116,10 @@ class DemoInstrumentNameRead(
         if (ids.isEmpty()) {
             return emptyMap()
         }
-        return DemoInstrumentNames.execute(transport, material, ids, sleep)
+        val missing = ids.filter { !cache.containsKey(it) }
+        if (missing.isNotEmpty()) {
+            cache.putAll(DemoInstrumentNames.execute(transport, material, missing, sleep))
+        }
+        return ids.mapNotNull { id -> cache[id]?.let { id to it } }.toMap()
     }
 }

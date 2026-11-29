@@ -36,6 +36,32 @@ class WhitelistMarketDataTest {
             ),
         )
         assertEquals("BTCEUR" to "100109", WhitelistMarketData.euroPair("BTC", page))
+        assertEquals("BTCEUR" to "100109", WhitelistMarketData.listedPair("BTC", page))
+    }
+
+    @Test
+    fun `falls back to a non euro crypto pair`() {
+        val page = CatalogPage(
+            totalItems = 2,
+            rows = listOf(
+                CatalogRow("100000", "BNB", "BNB", "Crypto", "eToro", false, false, true, true, true),
+                CatalogRow("100999", "BNBUSDT", "BNB", "Crypto", "eToro", false, false, true, true, true),
+            ),
+        )
+        assertEquals(null, WhitelistMarketData.euroPair("BNB", page))
+        assertEquals("BNBUSDT" to "100999", WhitelistMarketData.listedPair("BNB", page))
+    }
+
+    @Test
+    fun `falls back to a bare crypto ticker when no quote pair exists`() {
+        val page = CatalogPage(
+            totalItems = 1,
+            rows = listOf(
+                CatalogRow("100030", "BNB", "BNB", "Crypto", "eToro", false, false, true, true, true),
+            ),
+        )
+        assertEquals(null, WhitelistMarketData.euroPair("BNB", page))
+        assertEquals("BNB" to "100030", WhitelistMarketData.listedPair("BNB", page))
     }
 
     @Test
