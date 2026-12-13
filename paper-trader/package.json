@@ -1,0 +1,17 @@
+{
+  "name": "paper-trader",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "once": "bun src/cli.ts once",
+    "schedule": "bun src/cli.ts schedule",
+    "status": "bun src/cli.ts status",
+    "reconcile": "bun src/cli.ts reconcile",
+    "demo:1": "bun src/demo.ts 1",
+    "demo:2": "bun src/demo.ts 2",
+    "demo:3": "bun src/demo.ts 3",
+    "demo:4": "bun src/demo.ts 4",
+    "demo:5": "bun src/demo.ts 5",
+    "test": "bun test"
+  }
+}
