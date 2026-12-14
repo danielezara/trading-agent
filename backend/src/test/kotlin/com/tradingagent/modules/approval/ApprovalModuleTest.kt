@@ -2,6 +2,8 @@ package com.tradingagent.modules.approval
 
 import com.tradingagent.modules.brain.DiaryStore
 import com.tradingagent.modules.brokerread.DemoOpenResult
+import com.tradingagent.modules.configuration.ApprovalPolicyStore
+import com.tradingagent.modules.configuration.ExecutionApprovalMode
 import com.tradingagent.modules.notify.MockTelegramClient
 import com.tradingagent.modules.notify.TelegramCallbackEvent
 import com.tradingagent.modules.notify.TelegramIncomingMessage
@@ -213,5 +215,42 @@ class ApprovalModuleTest {
         assertTrue(telegram.sentMessages[2].text.contains("Appunto salvato [BTC]"))
         assertTrue(telegram.sentMessages[3].text.contains("Proposta #"))
         assertTrue(telegram.sentMessages[4].text.contains("riattivato"))
+    }
+
+    @Test
+    fun `approval policy store persists and telegram conferma command toggles it`() {
+        val now = Instant.parse("2026-12-14T15:00:00Z")
+        val file = tempDir.resolve("approval-mode.txt")
+        val approvalStore = ApprovalPolicyStore(ExecutionApprovalMode.REQUIRE_CONFIRMATION, file)
+        assertTrue(approvalStore.requiresConfirmation())
+
+        val store = ProposalStore()
+        val telegram = MockTelegramClient()
+        val killSwitch = KillSwitch()
+        val portfolioStop = PortfolioStop(killSwitch)
+        val coordinator = TelegramApprovalCoordinator(
+            proposalStore = store,
+            telegram = telegram,
+            diaryStore = DiaryStore(tempDir.resolve("appunti2.md")),
+            killSwitch = killSwitch,
+            portfolioStop = portfolioStop,
+            entriesBlocked = { false },
+            executeProposal = { DemoOpenResult("ACCEPTED", "OK") },
+            statusTextProvider = { "OK" },
+            approvalPolicyStore = approvalStore,
+            clock = { now },
+        )
+
+        telegram.enqueue(
+            TelegramUpdatesBatch(
+                messages = listOf(TelegramIncomingMessage(1L, "5755765380", "/conferma off")),
+                nextOffset = 2L,
+            ),
+        )
+        coordinator.pollOnce(timeoutSeconds = 0)
+
+        assertFalse(approvalStore.requiresConfirmation())
+        assertEquals(ExecutionApprovalMode.NOTIFY_ONLY, ApprovalPolicyStore(file = file).current())
+        assertTrue(telegram.sentMessages.single().text.contains("Solo notifica"))
     }
 }

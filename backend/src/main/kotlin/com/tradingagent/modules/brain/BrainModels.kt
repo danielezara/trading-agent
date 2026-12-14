@@ -51,3 +51,34 @@ data class ManagerVerdict(
 ) {
     fun approves(): Boolean = decision == ManagerDecision.PROPONI
 }
+
+data class FullAiCandidate(
+    val instrumentId: String,
+    val label: String,
+    val heldByBot: Boolean,
+    val entryAllowed: Boolean,
+    val lastClose: String,
+    val lastHigh: String,
+    val lastLow: String,
+    val recentCloses: List<String>,
+)
+
+data class FullAiRequest(
+    val candidates: List<FullAiCandidate>,
+    val morningBrief: AnalystBrief?,
+    val diaryNotes: List<String>,
+    val openPositionsCount: Int,
+    val maxPositions: Int,
+    val investedMinor: Long,
+    val maxExposureMinor: Long,
+    val asOf: Instant,
+)
+
+data class FullAiVerdict(
+    val action: String,
+    val instrumentId: String?,
+    val reason: String,
+    val confidence: BrainConfidence,
+    val provider: String,
+    val evaluatedAt: Instant,
+)

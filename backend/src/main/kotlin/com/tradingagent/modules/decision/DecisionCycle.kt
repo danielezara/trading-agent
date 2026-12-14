@@ -7,10 +7,17 @@ import com.tradingagent.modules.audit.AuditEvent
 import com.tradingagent.modules.audit.AuditLog
 import com.tradingagent.modules.audit.DeskEventJournal
 import com.tradingagent.modules.brain.AnalystBrief
+import com.tradingagent.modules.brain.BrainConfidence
+import com.tradingagent.modules.brain.DisabledFullAiBrain
 import com.tradingagent.modules.brain.DisabledManagerBrain
+import com.tradingagent.modules.brain.FullAiBrain
+import com.tradingagent.modules.brain.FullAiCandidate
+import com.tradingagent.modules.brain.FullAiRequest
+import com.tradingagent.modules.brain.FullAiVerdict
 import com.tradingagent.modules.brain.ManagerBrain
 import com.tradingagent.modules.brain.ManagerRequest
 import com.tradingagent.modules.brain.ManagerVerdict
+import com.tradingagent.modules.configuration.DecisionMode
 import com.tradingagent.modules.brokerread.CapabilityProbe
 import com.tradingagent.modules.brokerread.ClosedBarSource
 import com.tradingagent.modules.brokerread.DemoEntrySubmit
@@ -65,6 +72,8 @@ data class RecordedDecision(
     val programOpenPositions: Int = 0,
     val programInvestedMinor: Long = 0,
     val managerVerdict: ManagerVerdict? = null,
+    val decisionMode: DecisionMode = DecisionMode.HYBRID,
+    val fullAiVerdict: FullAiVerdict? = null,
 )
 
 class DecisionCycle(
@@ -96,10 +105,16 @@ class DecisionCycle(
     private val requireApproval: () -> Boolean = { false },
     private val onProposalCreated: (TradeProposal) -> Unit = {},
     private val eventJournal: DeskEventJournal? = null,
+    private val decisionModeProvider: () -> DecisionMode = { DecisionMode.HYBRID },
+    private val fullAiBrain: FullAiBrain = DisabledFullAiBrain,
+    private val fullAiMinInterval: java.time.Duration = java.time.Duration.ofSeconds(60),
+    private val ensureFreshBrief: (Instant) -> AnalystBrief? = { analystBriefProvider() },
 ) {
     private var recorded: RecordedDecision? = null
     private var storedBars: List<ObservedInstrumentBars> = emptyList()
     private var lastNoTradeSignature: String? = null
+    private var lastFullAiVerdict: FullAiVerdict? = null
+    private var lastFullAiAt: Instant? = null
 
     @Volatile
     var entryLoop: String = "OFF"
@@ -193,8 +208,35 @@ class DecisionCycle(
             configuration.parameters.economic,
             rates,
         )
-        val rule = if (breakout) {
-            val enabled = candidates.filter { it.entryAllowed }.map { it.instrumentId }.toSet() + openBotIds
+        val mode = decisionModeProvider()
+        val enabled = candidates.filter { it.entryAllowed }.map { it.instrumentId }.toSet() + openBotIds
+        var fullAiVerdict: FullAiVerdict? = null
+        val rule = if (mode == DecisionMode.FULL_AI && breakout) {
+            if (entriesBlocked()) {
+                RuleDecision("NO-TRADE", null, "NONE", null, false, "KILL_SWITCH")
+            } else if (lossBlocksEntries) {
+                RuleDecision("NO-TRADE", null, "NONE", null, false, "LOSS_LIMIT")
+            } else {
+                val verdict = evaluateFullAi(
+                    candidates = candidates,
+                    openBotIds = openBotIds,
+                    entryBlockedIds = entryBlockedIds,
+                    programInvested = programInvested,
+                    configuration = configuration,
+                    at = at,
+                )
+                fullAiVerdict = verdict
+                validateFullAiVerdict(
+                    verdict = verdict,
+                    candidates = candidates,
+                    openBotIds = openBotIds,
+                    entryHeld = entryHeld,
+                    programPositionsCount = programPositions.count(),
+                    programInvested = programInvested,
+                    params = configuration.parameters.breakout,
+                )
+            }
+        } else if (breakout) {
             val input = BreakoutCycleInput(
                 candidates = book.instruments,
                 openIds = openBotIds,
@@ -259,7 +301,12 @@ class DecisionCycle(
         val news = assessment.channels.firstOrNull { it.channel == "news" }
         val macro = assessment.channels.firstOrNull { it.channel == "macro" }
         val fundamentals = assessment.channels.firstOrNull { it.channel == "fundamentals" }
-        val managerVerdict = if ((rule.action == "ENTER" || rule.action == "EXIT") && rule.orderable && rule.instrumentId != null) {
+        val managerVerdict = if (mode == DecisionMode.HYBRID &&
+            (rule.action == "ENTER" || rule.action == "EXIT") &&
+            rule.orderable &&
+            rule.instrumentId != null
+        ) {
+            val brief = if (rule.action == "ENTER") ensureFreshBrief(at) else analystBriefProvider()
             val request = ManagerRequest(
                 action = rule.action,
                 instrumentId = rule.instrumentId,
@@ -267,7 +314,7 @@ class DecisionCycle(
                 direction = rule.direction,
                 notionalMinor = rule.notionalMinor,
                 ruleReason = rule.reason,
-                morningBrief = analystBriefProvider(),
+                morningBrief = brief,
                 diaryNotes = diaryNotesProvider(),
                 openPositionsCount = programPositions.count(),
                 investedMinor = programInvested,
@@ -288,10 +335,19 @@ class DecisionCycle(
         }
         val demoTrade = when (rule.action) {
             "ENTER" -> {
-                if (managerVerdict != null && !managerVerdict.approves()) {
+                if (mode == DecisionMode.HYBRID && managerVerdict != null && !managerVerdict.approves()) {
                     DemoOpenResult("NOT_SENT", "AI_REJECTED: ${managerVerdict.reason}")
                 } else if (requireApproval() && proposalStore != null) {
-                    proposeEntry(rule, rates, entryHeld, candidates, managerVerdict, at)
+                    proposeEntry(
+                        rule = rule,
+                        rates = rates,
+                        held = entryHeld,
+                        candidates = candidates,
+                        managerDecision = fullAiVerdict?.let { "FULL_AI" } ?: managerVerdict?.decision?.name ?: "NESSUNO",
+                        managerReason = fullAiVerdict?.reason ?: managerVerdict?.reason ?: "Regola deterministica (${mode.label})",
+                        managerConfidence = fullAiVerdict?.confidence?.name ?: managerVerdict?.confidence?.name ?: "—",
+                        at = at,
+                    )
                 } else {
                     val opened = demoEntry(rule, rates, entryHeld, candidates)
                     if (opened.status == "ACCEPTED" && rule.instrumentId != null && rule.notionalMinor != null) {
@@ -305,10 +361,17 @@ class DecisionCycle(
                 }
             }
             "EXIT" -> {
-                if (managerVerdict != null && !managerVerdict.approves()) {
+                if (mode == DecisionMode.HYBRID && managerVerdict != null && !managerVerdict.approves()) {
                     DemoOpenResult("NOT_SENT", "AI_REJECTED: ${managerVerdict.reason}")
                 } else if (requireApproval() && proposalStore != null) {
-                    proposeExit(rule, openBotIds, managerVerdict, at)
+                    proposeExit(
+                        rule = rule,
+                        ownedIds = openBotIds,
+                        managerDecision = fullAiVerdict?.let { "FULL_AI" } ?: managerVerdict?.decision?.name ?: "NESSUNO",
+                        managerReason = fullAiVerdict?.reason ?: managerVerdict?.reason ?: "Regola deterministica (${mode.label})",
+                        managerConfidence = fullAiVerdict?.confidence?.name ?: managerVerdict?.confidence?.name ?: "—",
+                        at = at,
+                    )
                 } else {
                     val closed = demoExit(rule, openBotIds)
                     if (closed.status == "ACCEPTED" && rule.instrumentId != null) {
@@ -367,6 +430,8 @@ class DecisionCycle(
             programPositions.count(),
             programPositions.investedMinor(),
             managerVerdict,
+            mode,
+            fullAiVerdict,
         )
         recorded = result
         recordDeskEvents(result, at)
@@ -499,12 +564,94 @@ class DecisionCycle(
         }
     }
 
+    private fun evaluateFullAi(
+        candidates: List<ObservedInstrumentBars>,
+        openBotIds: Set<String>,
+        entryBlockedIds: Set<String>,
+        programInvested: Long,
+        configuration: ConfigurationVersion,
+        at: Instant,
+    ): FullAiVerdict {
+        val prevAt = lastFullAiAt
+        val prevVerdict = lastFullAiVerdict
+        if (prevAt != null && prevVerdict != null && java.time.Duration.between(prevAt, at) < fullAiMinInterval) {
+            return prevVerdict
+        }
+        val aiCandidates = candidates.map { inst ->
+            val last = inst.bars.lastOrNull()
+            FullAiCandidate(
+                instrumentId = inst.instrumentId,
+                label = instrumentLabelProvider(inst.instrumentId),
+                heldByBot = inst.instrumentId in openBotIds,
+                entryAllowed = inst.entryAllowed && inst.instrumentId !in openBotIds && inst.instrumentId !in entryBlockedIds,
+                lastClose = last?.closeMinor?.toString() ?: "0",
+                lastHigh = last?.highMinor?.toString() ?: "0",
+                lastLow = last?.lowMinor?.toString() ?: "0",
+                recentCloses = inst.bars.takeLast(6).map { it.closeMinor.toString() },
+            )
+        }
+        val request = FullAiRequest(
+            candidates = aiCandidates,
+            morningBrief = ensureFreshBrief(at),
+            diaryNotes = diaryNotesProvider(),
+            openPositionsCount = openBotIds.size,
+            maxPositions = configuration.parameters.breakout.maxPositions,
+            investedMinor = programInvested,
+            maxExposureMinor = configuration.parameters.breakout.maxExposureMinor,
+            asOf = at,
+        )
+        val verdict = runCatching { fullAiBrain.decide(request) }.getOrElse {
+            FullAiVerdict("HOLD", null, "Errore Full AI: attende.", BrainConfidence.BASSA, "error", at)
+        }
+        lastFullAiAt = at
+        lastFullAiVerdict = verdict
+        return verdict
+    }
+
+    private fun validateFullAiVerdict(
+        verdict: FullAiVerdict,
+        candidates: List<ObservedInstrumentBars>,
+        openBotIds: Set<String>,
+        entryHeld: Set<String>,
+        programPositionsCount: Int,
+        programInvested: Long,
+        params: com.tradingagent.modules.configuration.BreakoutParameters,
+    ): RuleDecision {
+        val instId = verdict.instrumentId
+        return when (verdict.action) {
+            "ENTER" -> {
+                val cand = candidates.firstOrNull { it.instrumentId == instId }
+                when {
+                    instId == null || cand == null || !cand.entryAllowed ->
+                        RuleDecision("NO-TRADE", instId, "NONE", null, false, "full_ai_blocked")
+                    instId in entryHeld ->
+                        RuleDecision("NO-TRADE", instId, "NONE", null, false, "existing_position")
+                    programPositionsCount >= params.maxPositions ||
+                        programInvested + params.positionSizeMinor > params.maxExposureMinor ->
+                        RuleDecision("NO-TRADE", instId, "NONE", null, false, "EXPOSURE_LIMIT")
+                    else ->
+                        RuleDecision("ENTER", instId, "LONG", params.positionSizeMinor, true, "full_ai")
+                }
+            }
+            "EXIT" -> {
+                if (instId != null && instId in openBotIds) {
+                    RuleDecision("EXIT", instId, "FLAT", null, true, "full_ai_exit")
+                } else {
+                    RuleDecision("NO-TRADE", instId, "NONE", null, false, "full_ai_blocked")
+                }
+            }
+            else -> RuleDecision("NO-TRADE", instId, "NONE", null, false, "full_ai_hold")
+        }
+    }
+
     private fun proposeEntry(
         rule: RuleDecision,
         rates: List<PayloadRate>,
         held: Set<String>,
         candidates: List<ObservedInstrumentBars>,
-        managerVerdict: ManagerVerdict?,
+        managerDecision: String,
+        managerReason: String,
+        managerConfidence: String,
         at: Instant,
     ): DemoOpenResult {
         val store = proposalStore ?: return DemoOpenResult("NOT_SENT", "UNWIRED")
@@ -527,9 +674,9 @@ class DecisionCycle(
             amountUsd = amount,
             leverage = leverage,
             ruleReason = rule.reason,
-            managerDecision = managerVerdict?.decision?.name ?: "PROPONI",
-            managerReason = managerVerdict?.reason.orEmpty(),
-            managerConfidence = managerVerdict?.confidence?.name ?: "MEDIA",
+            managerDecision = managerDecision,
+            managerReason = managerReason,
+            managerConfidence = managerConfidence,
             now = at,
         )
         if (created.created) {
@@ -541,7 +688,9 @@ class DecisionCycle(
     private fun proposeExit(
         rule: RuleDecision,
         ownedIds: Set<String>,
-        managerVerdict: ManagerVerdict?,
+        managerDecision: String,
+        managerReason: String,
+        managerConfidence: String,
         at: Instant,
     ): DemoOpenResult {
         val store = proposalStore ?: return DemoOpenResult("NOT_SENT", "UNWIRED")
@@ -561,9 +710,9 @@ class DecisionCycle(
             amountUsd = null,
             leverage = null,
             ruleReason = rule.reason,
-            managerDecision = managerVerdict?.decision?.name ?: "PROPONI",
-            managerReason = managerVerdict?.reason.orEmpty(),
-            managerConfidence = managerVerdict?.confidence?.name ?: "MEDIA",
+            managerDecision = managerDecision,
+            managerReason = managerReason,
+            managerConfidence = managerConfidence,
             now = at,
         )
         if (created.created) {

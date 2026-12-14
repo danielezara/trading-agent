@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 
@@ -59,5 +60,29 @@ class BrainModuleTest {
         val failed = failingService.refresh()
         assertFalse(failed.ok)
         assertEquals("error", failed.provider)
+    }
+
+    @Test
+    fun `refreshIfStale reuses fresh brief and refreshes after 30 minutes`() {
+        val diary = DiaryStore(tempDir.resolve("appunti-stale.md"))
+        val mockAnalyst = MockAnalystBrain()
+        var now = Instant.parse("2026-12-14T07:30:00Z")
+        val service = MorningBriefService(
+            analyst = mockAnalyst,
+            diaryStore = diary,
+            tickersProvider = { listOf("HEDJ", "EWP") },
+            clock = { now },
+        )
+
+        service.refreshIfStale(Duration.ofMinutes(30), now)
+        assertEquals(1, mockAnalyst.requests.size)
+
+        now = now.plusSeconds(20 * 60)
+        service.refreshIfStale(Duration.ofMinutes(30), now)
+        assertEquals(1, mockAnalyst.requests.size)
+
+        now = now.plusSeconds(11 * 60)
+        service.refreshIfStale(Duration.ofMinutes(30), now)
+        assertEquals(2, mockAnalyst.requests.size)
     }
 }

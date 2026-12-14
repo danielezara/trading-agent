@@ -7,7 +7,9 @@ import com.tradingagent.modules.audit.DeskEventJournal
 import com.tradingagent.modules.brain.AnalystBrain
 import com.tradingagent.modules.brain.DiaryStore
 import com.tradingagent.modules.brain.DisabledAnalystBrain
+import com.tradingagent.modules.brain.DisabledFullAiBrain
 import com.tradingagent.modules.brain.DisabledManagerBrain
+import com.tradingagent.modules.brain.FullAiBrain
 import com.tradingagent.modules.brain.ManagerBrain
 import com.tradingagent.modules.brain.MorningBriefService
 import com.tradingagent.modules.brokerread.CapabilityProbe
@@ -43,9 +45,13 @@ import com.tradingagent.modules.brokerread.PositionQuoteRead
 import com.tradingagent.modules.brokerread.TelegramHttpClient
 import com.tradingagent.modules.brokerread.WhitelistMarketData
 import com.tradingagent.modules.chat.ChatQuery
+import com.tradingagent.modules.configuration.ApprovalPolicyStore
 import com.tradingagent.modules.configuration.CandleInterval
 import com.tradingagent.modules.configuration.ConfigurationService
 import com.tradingagent.modules.configuration.ConsoleRuntimeSettings
+import com.tradingagent.modules.configuration.DecisionMode
+import com.tradingagent.modules.configuration.DecisionModeStore
+import com.tradingagent.modules.configuration.ExecutionApprovalMode
 import com.tradingagent.modules.configuration.EvidenceGate
 import com.tradingagent.modules.configuration.WatchlistStore
 import com.tradingagent.modules.decision.DecisionCycle
@@ -165,22 +171,42 @@ class ModuleConfiguration {
         if (geminiKeySlot.configured) geminiBrainClient else DisabledManagerBrain
 
     @Bean
+    fun fullAiBrain(geminiBrainClient: GeminiBrainClient, geminiKeySlot: GeminiKeySlot): FullAiBrain =
+        if (geminiKeySlot.configured) geminiBrainClient else DisabledFullAiBrain
+
+    @Bean
+    fun decisionModeStore(geminiKeySlot: GeminiKeySlot): DecisionModeStore =
+        DecisionModeStore(initial = if (geminiKeySlot.configured) DecisionMode.HYBRID else DecisionMode.FULL_DETERMINISTIC)
+
+    @Bean
+    fun approvalPolicyStore(): ApprovalPolicyStore = ApprovalPolicyStore()
+
+    @Bean
     fun morningBriefService(
         analystBrain: AnalystBrain,
         diaryStore: DiaryStore,
         watchlistStore: WatchlistStore,
         geminiKeySlot: GeminiKeySlot,
+        deskEventJournal: DeskEventJournal,
     ): MorningBriefService {
         val service = MorningBriefService(
             analyst = analystBrain,
             diaryStore = diaryStore,
             tickersProvider = { watchlistStore.tickers() },
+            onRefreshed = { brief ->
+                deskEventJournal.record(
+                    type = "AI_ANALYST_BRIEF",
+                    summary = "Analista AI (${brief.provider}): note aggiornate (${brief.sources.size} fonti)",
+                    detail = mapOf("provider" to brief.provider, "ok" to brief.ok.toString()),
+                )
+            },
         )
         if (geminiKeySlot.configured) {
             Thread({ service.refresh() }, "morning-brief-init").apply {
                 isDaemon = true
                 start()
             }
+            service.startDailySchedule(hour = 8, minute = 30)
         }
         return service
     }
@@ -257,6 +283,10 @@ class ModuleConfiguration {
         telegramClient: TelegramClient,
         coordinatorProvider: org.springframework.beans.factory.ObjectProvider<TelegramApprovalCoordinator>,
         deskEventJournal: DeskEventJournal,
+        decisionModeStore: DecisionModeStore,
+        approvalPolicyStore: ApprovalPolicyStore,
+        fullAiBrain: FullAiBrain,
+        geminiKeySlot: GeminiKeySlot,
     ): DecisionCycle {
         val spotCandidates = breakoutCandidates(configurationService, consoleRuntimeSettings, watchlistStore)
         val entryDispatch = DemoEntryDispatch(
@@ -279,8 +309,9 @@ class ModuleConfiguration {
                     instrumentId = instrumentId,
                     orderId = result.orderId,
                     amount = "${amount.stripTrailingZeros().toPlainString()} USD",
+                    engine = decisionModeStore.current().name,
                 )
-                tradeAlert.send("BOT OPEN $instrumentId · ${result.status} · $reason · ${amount} USD")
+                tradeAlert.send("SIMULAZIONE · BOT OPEN $instrumentId · ${result.status} · $reason · ${amount} USD")
             }
             result
         }
@@ -317,8 +348,9 @@ class ModuleConfiguration {
                     instrumentId = instrumentId,
                     positionId = positionId,
                     orderId = result.orderId,
+                    engine = decisionModeStore.current().name,
                 )
-                tradeAlert.send("BOT CLOSE $instrumentId · ${result.status} · $reason · pos $positionId")
+                tradeAlert.send("SIMULAZIONE · BOT CLOSE $instrumentId · ${result.status} · $reason · pos $positionId")
             }
             result
         }
@@ -355,30 +387,36 @@ class ModuleConfiguration {
                 watchlistStore.list().firstOrNull { it.instrumentId == id }?.ticker ?: id
             },
             proposalStore = proposalStore,
-            requireApproval = { telegramClient.isConfigured() },
+            requireApproval = { telegramClient.isConfigured() && approvalPolicyStore.requiresConfirmation() },
             onProposalCreated = { proposal ->
                 coordinatorProvider.ifAvailable?.notifyProposal(proposal)
             },
             eventJournal = deskEventJournal,
+            decisionModeProvider = { decisionModeStore.current() },
+            fullAiBrain = fullAiBrain,
+            ensureFreshBrief = { at ->
+                if (geminiKeySlot.configured) {
+                    morningBriefService.refreshIfStale(java.time.Duration.ofMinutes(30), at)
+                } else {
+                    morningBriefService.current()
+                }
+            },
         )
         val recorded = cycle.record()
         auditLog.sealDay(LocalDate.ofInstant(recorded.outcome.evaluatedAt, ZoneOffset.UTC))
         val barSeconds = recorded.configuration.parameters.technical.decisionBarSeconds
-        if (EntryPace.finished(recorded.rule.reason)) {
-            cycle.entryLoop = recorded.rule.reason
-        } else {
-            cycle.entryLoop = "ON"
-            EntryLoop(
-                cycle = cycle,
-                barSeconds = barSeconds,
-                interval = EntryPace.BREAKOUT_INTERVAL,
-                onRecorded = { latest ->
-                    cycle.entryLoop = if (EntryPace.finished(latest.rule.reason)) latest.rule.reason else "ON"
-                    logCycle(spotCandidates, cycle)
-                    logEntry(latest, cycle.entryLoop)
-                },
-            ).start()
-        }
+        cycle.entryLoop = if (EntryPace.finished(recorded.rule.reason)) recorded.rule.reason else "ON"
+        EntryLoop(
+            cycle = cycle,
+            barSeconds = barSeconds,
+            interval = EntryPace.BREAKOUT_INTERVAL,
+            stopOnFinished = false,
+            onRecorded = { latest ->
+                cycle.entryLoop = if (EntryPace.finished(latest.rule.reason)) latest.rule.reason else "ON"
+                logCycle(spotCandidates, cycle)
+                logEntry(latest, cycle.entryLoop)
+            },
+        ).start()
         logCycle(spotCandidates, cycle)
         logEntry(recorded, cycle.entryLoop)
         return cycle
@@ -395,6 +433,8 @@ class ModuleConfiguration {
         programPositions: ProgramPositions,
         watchlistStore: WatchlistStore,
         deskEventJournal: DeskEventJournal,
+        decisionModeStore: DecisionModeStore,
+        approvalPolicyStore: ApprovalPolicyStore,
     ): TelegramApprovalCoordinator {
         val coordinator = TelegramApprovalCoordinator(
             proposalStore = proposalStore,
@@ -413,6 +453,8 @@ class ModuleConfiguration {
                 val latest = runCatching { decisionCycle.latest() }.getOrNull()
                 buildString {
                     appendLine("SIMULAZIONE · Stato bot: ${if (active) "ATTIVO" else "FERMO"}")
+                    appendLine("Modalità: ${decisionModeStore.current().label}")
+                    appendLine("Esecuzione: ${approvalPolicyStore.current().label}")
                     appendLine("Posizioni aperte (${owned.size}): ${if (owned.isEmpty()) "nessuna" else owned.joinToString(", ")}")
                     appendLine("Proposte in attesa: ${pending.size}")
                     pending.firstOrNull()?.let { p ->
@@ -424,6 +466,8 @@ class ModuleConfiguration {
                 }.trim()
             },
             eventJournal = deskEventJournal,
+            decisionModeStore = decisionModeStore,
+            approvalPolicyStore = approvalPolicyStore,
         )
         coordinator.startPolling()
         return coordinator

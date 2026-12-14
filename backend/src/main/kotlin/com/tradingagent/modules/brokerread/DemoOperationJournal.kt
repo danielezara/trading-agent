@@ -36,6 +36,7 @@ data class DemoOperation(
     val pnl: String?,
     val status: String,
     val reason: String?,
+    val engine: String? = null,
 )
 
 class DemoOperationJournal(
@@ -62,6 +63,7 @@ class DemoOperationJournal(
         orderId: String? = null,
         amount: String? = null,
         pnl: String? = null,
+        engine: String? = null,
     ): DemoOperation {
         val row = DemoOperation(
             id = UUID.randomUUID().toString(),
@@ -76,6 +78,7 @@ class DemoOperationJournal(
             pnl = pnl,
             status = status,
             reason = reason,
+            engine = engine,
         )
         rows.add(0, row)
         while (rows.size > MAX_ROWS) {

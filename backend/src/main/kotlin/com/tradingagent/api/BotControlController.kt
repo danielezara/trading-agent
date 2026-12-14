@@ -13,7 +13,11 @@ import com.tradingagent.modules.brokerread.GeminiKeySlot
 import com.tradingagent.modules.brokerread.JdkHttpGet
 import com.tradingagent.modules.brokerread.ObservedBar
 import com.tradingagent.modules.brokerread.WhitelistMarketData
+import com.tradingagent.modules.configuration.ApprovalPolicyStore
 import com.tradingagent.modules.configuration.ConfigurationService
+import com.tradingagent.modules.configuration.DecisionMode
+import com.tradingagent.modules.configuration.DecisionModeStore
+import com.tradingagent.modules.configuration.ExecutionApprovalMode
 import com.tradingagent.modules.decision.DecisionCycle
 import com.tradingagent.modules.decision.ProgramPositions
 import com.tradingagent.modules.notify.TelegramClient
@@ -50,6 +54,8 @@ class BotControlController(
     private val telegramClient: TelegramClient,
     private val approvalCoordinator: TelegramApprovalCoordinator,
     private val deskEventJournal: DeskEventJournal,
+    private val decisionModeStore: DecisionModeStore,
+    private val approvalPolicyStore: ApprovalPolicyStore,
 ) {
     private val transport = JdkHttpGet()
     private val names = DemoInstrumentNameRead(
@@ -96,6 +102,9 @@ class BotControlController(
             "Aperte dal bot: " + ownedIds.joinToString(", ") { instrumentLabel(it) }
         }
         val verdict = latest?.managerVerdict
+        val fullAi = latest?.fullAiVerdict
+        val mode = decisionModeStore.current()
+        val approvalPolicy = approvalPolicyStore.current()
         val brief = morningBriefService.current()
         return BotStatusResponse(
             killSwitch = killSwitch.armed(),
@@ -128,8 +137,10 @@ class BotControlController(
             },
             active = active,
             activeLabel = if (active) {
-                if (telegramClient.isConfigured()) {
+                if (telegramClient.isConfigured() && approvalPolicyStore.requiresConfirmation()) {
                     "Sì: propone su Telegram e attende il tuo sì (10 min)"
+                } else if (telegramClient.isConfigured()) {
+                    "Sì: esegue su Demo e invia solo notifica su Telegram"
                 } else {
                     "Sì: il bot può aprire e chiudere da solo"
                 }
@@ -144,8 +155,56 @@ class BotControlController(
             morningBriefSummary = brief?.summary ?: "Note del mattino non ancora generate",
             morningBriefSources = brief?.sources.orEmpty(),
             diaryNotesCount = diaryStore.readNotes().size,
-            approvalMode = if (telegramClient.isConfigured()) "TELEGRAM" else "AUTO",
+            approvalMode = if (!telegramClient.isConfigured()) {
+                "AUTO"
+            } else if (approvalPolicyStore.requiresConfirmation()) {
+                "TELEGRAM"
+            } else {
+                "NOTIFY_ONLY"
+            },
+            executionApprovalMode = approvalPolicy.name,
+            executionApprovalLabel = approvalPolicy.label,
             pendingProposals = proposalStore.pending().map { it.toDto() },
+            decisionMode = mode.name,
+            decisionModeLabel = mode.label,
+            decisionModeDescription = mode.description,
+            fullAiAction = fullAi?.action ?: "—",
+            fullAiInstrument = instrumentLabel(fullAi?.instrumentId),
+            fullAiReason = fullAi?.reason ?: "Nessuna valutazione Full AI recente",
+            fullAiConfidence = fullAi?.confidence?.name ?: "—",
+        )
+    }
+
+    @PostMapping("/decision-mode")
+    fun setDecisionMode(@RequestBody body: DecisionModeRequest): Map<String, Any?> {
+        val parsed = DecisionMode.parse(body.mode)
+            ?: throw IllegalArgumentException("modalità non valida: usa FULL_DETERMINISTIC, HYBRID o FULL_AI")
+        val updated = decisionModeStore.set(parsed)
+        deskEventJournal.record(
+            type = "MODE_CHANGED",
+            summary = "Modalità cambiata da Console in ${updated.label}",
+            detail = mapOf("source" to "Console", "mode" to updated.name),
+        )
+        return mapOf(
+            "mode" to updated.name,
+            "label" to updated.label,
+            "description" to updated.description,
+        )
+    }
+
+    @PostMapping("/approval-mode")
+    fun setApprovalMode(@RequestBody body: DecisionModeRequest): Map<String, Any?> {
+        val parsed = ExecutionApprovalMode.parse(body.mode)
+            ?: throw IllegalArgumentException("modalità conferma non valida: usa REQUIRE_CONFIRMATION o NOTIFY_ONLY")
+        val updated = approvalPolicyStore.set(parsed)
+        deskEventJournal.record(
+            type = "APPROVAL_MODE_CHANGED",
+            summary = "Conferma esecuzione cambiata da Console in ${updated.label}",
+            detail = mapOf("source" to "Console", "mode" to updated.name),
+        )
+        return mapOf(
+            "mode" to updated.name,
+            "label" to updated.label,
         )
     }
 
@@ -365,6 +424,10 @@ data class DiaryNoteRequest(
     val lesson: String? = null,
 )
 
+data class DecisionModeRequest(
+    val mode: String? = null,
+)
+
 data class BotStatusResponse(
     val killSwitch: Boolean,
     val portfolioStopActive: Boolean,
@@ -399,6 +462,15 @@ data class BotStatusResponse(
     val diaryNotesCount: Int,
     val approvalMode: String,
     val pendingProposals: List<ProposalDto>,
+    val decisionMode: String,
+    val decisionModeLabel: String,
+    val decisionModeDescription: String,
+    val fullAiAction: String,
+    val fullAiInstrument: String,
+    val fullAiReason: String,
+    val fullAiConfidence: String,
+    val executionApprovalMode: String,
+    val executionApprovalLabel: String,
 )
 
 data class ProposalDto(

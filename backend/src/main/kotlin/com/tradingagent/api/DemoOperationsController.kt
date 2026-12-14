@@ -117,6 +117,7 @@ class DemoOperationsController(
                         OperationSource.MANUALE -> "manuale"
                         OperationSource.SCONOSCIUTO -> "sconosciuto"
                     },
+                    engine = row.engine,
                     instrumentId = row.instrumentId,
                     name = row.name
                         ?: row.instrumentId?.let { nameMap[it] }
@@ -245,6 +246,7 @@ data class DemoOperationDto(
     val at: String,
     val action: String,
     val source: String,
+    val engine: String? = null,
     val instrumentId: String?,
     val name: String,
     val positionId: String?,

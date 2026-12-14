@@ -1,0 +1,9 @@
+{
+  "name": "Trading Desk — Demo eToro",
+  "short_name": "Trading Desk",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#070b14",
+  "theme_color": "#070b14",
+  "description": "Sala operativa locale per Trading Agent (Breakout + Gemini AI + Telegram)."
+}

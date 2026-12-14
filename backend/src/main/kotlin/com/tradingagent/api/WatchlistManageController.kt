@@ -34,7 +34,7 @@ class WatchlistManageController(
         return watchlistStore.list()
     }
 
-    @PostMapping("/watchlist")
+    @PostMapping("/watchlist", "/demo/watchlist")
     fun add(@RequestBody body: AddWatchlistRequest, response: HttpServletResponse): WatchlistEntry {
         response.setHeader("Cache-Control", "no-store")
         val id = body.instrumentId?.trim().orEmpty()
@@ -60,7 +60,7 @@ class WatchlistManageController(
         }
     }
 
-    @DeleteMapping("/watchlist/{id}")
+    @DeleteMapping("/watchlist/{id}", "/demo/watchlist/{id}")
     fun remove(@PathVariable id: String, response: HttpServletResponse): Map<String, Boolean> {
         response.setHeader("Cache-Control", "no-store")
         val removed = watchlistStore.remove(id)

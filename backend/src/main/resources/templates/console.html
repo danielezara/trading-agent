@@ -3,292 +3,470 @@
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
-  <title>Trading agent — console Demo</title>
+  <meta name="theme-color" content="#070b14"/>
+  <title>Trading Desk — Sala Operativa Demo</title>
+  <link rel="manifest" href="/manifest.json"/>
   <link rel="stylesheet" th:href="@{/console.css(v=${#dates.createNow().getTime()})}"/>
 </head>
 <body>
-<main>
-  <p class="eyebrow">Stack unico Kotlin · Demo eToro gratis</p>
-  <h1>Console</h1>
-  <p class="lead">Il bot opera solo sulla whitelist (con grafici a candele) e sul budget assegnato. Un processo: <code>./gradlew bootRun</code>.</p>
-
-  <section class="panel">
-    <header class="row-between">
-      <h2>Cosa fa il bot</h2>
-      <div class="row" style="align-items:center;gap:0.5rem">
-        <button type="button" id="status-help-open" class="secondary help-btn" title="Spiega ogni voce">?</button>
-        <p id="bot-status-asof" class="muted" style="margin:0">Aggiornamento…</p>
-      </div>
-    </header>
-
-    <p class="status-active-line">Bot attivo?
-      <strong id="bot-active-flag" class="active-yes">—</strong>
-    </p>
-    <div id="bot-mode" class="status-banner listening">BOT ATTIVO · in ascolto</div>
-    <p id="bot-active-label" class="status-summary">Sì: il bot può aprire e chiudere da solo</p>
-
-    <dl class="facts status-facts">
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <span id="hud-dot" class="pulse-dot stopped"></span>
       <div>
-        <dt>Cosa sta facendo ora <button type="button" class="help-inline" data-help="summary">?</button></dt>
-        <dd id="bot-summary">Il bot guarda i grafici e aspetta un breakout sulla whitelist.</dd>
+        <div class="brand-title">Trading Desk <span class="env-pill">DEMO eToro</span></div>
+        <div class="brand-sub" id="hud-mode-sub">Caricamento stato…</div>
       </div>
-      <div>
-        <dt>Posizioni del bot <button type="button" class="help-inline" data-help="owned">?</button></dt>
-        <dd id="bot-owned">Nessuna posizione aperta dal bot</dd>
-      </div>
-      <div>
-        <dt>Limiti operativi <button type="button" class="help-inline" data-help="room">?</button></dt>
-        <dd id="bot-room">—</dd>
-      </div>
-      <div>
-        <dt>Stop di perdita <button type="button" class="help-inline" data-help="stop">?</button></dt>
-        <dd id="bot-stop-label">—</dd>
-      </div>
-      <div>
-        <dt>Connessione demo <button type="button" class="help-inline" data-help="conn">?</button></dt>
-        <dd><span th:text="${connected} ? 'ok' : 'no'">ok</span> · chiavi <span th:text="${keysReady} ? 'ok' : 'mancanti'">ok</span> · cassa <span th:text="${brokerCash}">—</span></dd>
-      </div>
-      <div>
-        <dt>Alert Telegram <button type="button" class="help-inline" data-help="alerts">?</button></dt>
-        <dd id="ctl-alerts">—</dd>
-      </div>
-    </dl>
-
-    <h3 class="subhead">Emergenza <button type="button" class="help-inline" data-help="emergency">?</button></h3>
-    <form id="controls-form" class="row">
-      <button type="button" id="kill-engage" class="danger">STOP bot</button>
-      <button type="button" id="kill-reset">Riprendi bot</button>
-      <label>Soglia perdita max (EUR)
-        <input id="stop-threshold" placeholder="-50" />
-      </label>
-      <button type="button" id="stop-save">Salva soglia</button>
-      <button type="button" id="paper-run" class="secondary">Prova strategia (paper)</button>
-    </form>
-    <p id="controls-result" class="result" hidden></p>
-    <pre id="paper-report" class="monitor-line" hidden></pre>
-  </section>
-
-  <section class="panel">
-    <header class="row-between">
-      <h2>Cervello AI (Gemini)</h2>
-      <p id="ai-status-badge" class="muted" style="margin:0">—</p>
-    </header>
-    <dl class="facts status-facts">
-      <div>
-        <dt>Ultimo parere Gestore</dt>
-        <dd id="ai-verdict">—</dd>
-      </div>
-      <div>
-        <dt>Note Analista (pre-apertura)</dt>
-        <dd id="ai-brief">—</dd>
-      </div>
-      <div>
-        <dt>Fonti Analista</dt>
-        <dd id="ai-sources">—</dd>
-      </div>
-      <div>
-        <dt>Diario del desk (appunti.md)</dt>
-        <dd id="ai-diary-count">—</dd>
-      </div>
-    </dl>
-    <div class="row" style="margin-top:0.5rem">
-      <button type="button" id="ai-refresh-brief" class="secondary">Aggiorna notizie (Analista)</button>
-      <input id="ai-diary-ticker" placeholder="Ticker (es. BTC)" style="max-width:140px"/>
-      <input id="ai-diary-lesson" placeholder="Nuovo appunto (es. evitare aperture su news FOMC)"/>
-      <button type="button" id="ai-diary-add" class="secondary">Aggiungi appunto</button>
     </div>
-    <p id="ai-action-result" class="result" hidden></p>
-  </section>
 
-  <section class="panel" id="proposals-panel">
-    <header class="row-between">
-      <h2>Proposte in attesa (Telegram)</h2>
-      <p id="approval-mode-badge" class="muted" style="margin:0">—</p>
-    </header>
-    <p class="muted">Quando Telegram è attivo, ogni operazione aspetta il tuo «✅ Procedi» entro 10 minuti.</p>
-    <div id="proposals-live"><p class="muted">Nessuna proposta in attesa.</p></div>
-    <p id="proposals-result" class="result" hidden></p>
-  </section>
+    <div class="hud-kpis">
+      <div class="kpi-chip">
+        <span class="kpi-label">Bot</span>
+        <strong id="hud-active" class="kpi-val">—</strong>
+      </div>
+      <div class="kpi-chip">
+        <span class="kpi-label">Rendimento</span>
+        <strong id="hud-return" class="kpi-val" th:text="${portfolioReturn}">—</strong>
+      </div>
+      <div class="kpi-chip">
+        <span class="kpi-label">Posizioni</span>
+        <strong id="hud-positions" class="kpi-val">0</strong>
+      </div>
+      <div class="kpi-chip" id="hud-proposals-chip">
+        <span class="kpi-label">Proposte</span>
+        <strong id="hud-proposals" class="kpi-val">0</strong>
+      </div>
+    </div>
 
-  <dialog id="status-help-dialog" class="help-dialog">
-    <form method="dialog" class="help-dialog-inner">
-      <header class="row-between">
-        <h3 id="status-help-title">Guida stato bot</h3>
-        <button type="submit" class="secondary help-btn">Chiudi</button>
+    <div class="topbar-actions">
+      <button type="button" id="hud-quick-stop" class="btn danger sm" title="Ferma subito il bot">STOP</button>
+      <button type="button" id="hud-quick-resume" class="btn primary sm" title="Riattiva il bot">Riprendi</button>
+    </div>
+  </div>
+
+  <nav class="tabbar" role="tablist" aria-label="Sezioni sala operativa">
+    <button type="button" class="tab-btn active" data-tab="overview" role="tab" aria-selected="true">
+      Sala Operativa
+    </button>
+    <button type="button" class="tab-btn" data-tab="engines" role="tab" aria-selected="false">
+      Motori &amp; AI
+    </button>
+    <button type="button" class="tab-btn" data-tab="charts" role="tab" aria-selected="false">
+      Whitelist &amp; Grafici <span id="tab-wl-count" class="tab-count">0</span>
+    </button>
+    <button type="button" class="tab-btn" data-tab="tape" role="tab" aria-selected="false">
+      Operazioni &amp; Nastro
+    </button>
+  </nav>
+</header>
+
+<main class="shell">
+  <!-- ===================== TAB 1: SALA OPERATIVA ===================== -->
+  <div class="tab-pane active" id="pane-overview" data-pane="overview">
+    <section class="panel proposals-panel" id="proposals-panel">
+      <header class="panel-head">
+        <div>
+          <h2>Proposte in attesa (Telegram)</h2>
+          <p class="muted">Quando la conferma Telegram è attiva, ogni segnale attende il tuo sì entro 10 minuti.</p>
+        </div>
+        <span id="approval-mode-badge" class="pill-badge">—</span>
       </header>
-      <div id="status-help-body" class="help-dialog-body"></div>
-    </form>
-  </dialog>
+      <div id="proposals-live"><p class="muted">Nessuna proposta in attesa.</p></div>
+      <p id="proposals-result" class="toast" hidden></p>
+    </section>
 
-  <section class="panel">
-    <h2>Parametri bot</h2>
-    <p class="muted">Timeframe, numero candele e budget. 30s/20m sono in test: eToro potrebbe rifiutarli.</p>
-    <dl class="facts monitor" id="settings-monitor">
-      <div><dt>Timeframe</dt><dd id="mon-timeframe" th:text="${selectedTimeframeLabel} + ' (' + ${selectedTimeframe} + ')'">—</dd></div>
-      <div><dt>Bar seconds</dt><dd id="mon-bar" th:text="${selectedBarSeconds}">—</dd></div>
-      <div><dt>N. candele</dt><dd id="mon-count" th:text="${selectedCandleCount}">—</dd></div>
-      <div><dt>Budget</dt><dd id="mon-budget" th:text="${budgetAmountInput} + ' ' + ${budgetCurrencyInput}">—</dd></div>
-      <div><dt>Entry lookback</dt><dd id="mon-entry" th:text="${entryLookback}">—</dd></div>
-      <div><dt>Exit lookback</dt><dd id="mon-exit" th:text="${exitLookback}">—</dd></div>
-    </dl>
-    <p class="monitor-line" id="settings-summary" th:text="${settingsSummary}">—</p>
-    <form id="settings-form" class="row">
-      <label>Candela
-        <select name="timeframe" id="timeframe-select" required>
-          <option th:each="i : ${candleIntervals}"
-                  th:value="${i.name}"
-                  th:selected="${i.name == selectedTimeframe}"
-                  th:text="${i.label + (i.etoroDocumented ? '' : ' · test')}">15 minuti</option>
-        </select>
-      </label>
-      <label>N. candele
-        <select name="candleCount" id="candle-count-select" required>
-          <option th:each="n : ${candleCounts}"
-                  th:value="${n}"
-                  th:selected="${n == selectedCandleCount}"
-                  th:text="${n}">20</option>
-        </select>
-      </label>
-      <label>Budget
-        <input name="budgetAmount" id="budget-amount" required th:value="${budgetAmountInput}" placeholder="500.00"/>
-      </label>
-      <label>Valuta
-        <input name="budgetCurrency" id="budget-currency" required maxlength="3" th:value="${budgetCurrencyInput}" placeholder="EUR"/>
-      </label>
-      <button type="submit">Salva</button>
-    </form>
-    <p id="settings-result" class="result" hidden></p>
-  </section>
+    <div class="grid-2">
+      <section class="panel">
+        <header class="panel-head">
+          <div>
+            <h2>Stato Bot &amp; Emergenza</h2>
+            <p id="bot-status-asof" class="muted">Aggiornamento…</p>
+          </div>
+          <button type="button" id="status-help-open" class="btn ghost icon-btn" title="Spiega ogni voce">?</button>
+        </header>
 
-  <section class="panel">
-    <h2>Posizioni aperte del bot</h2>
-    <p class="muted">Solo whitelist crypto. Aggiornamento automatico ogni pochi secondi.</p>
-    <p id="positions-asof" class="muted">Lettura posizioni…</p>
-    <div id="positions-live"></div>
-  </section>
+        <div class="status-hero">
+          <div class="status-hero-top">
+            <span id="bot-mode" class="status-banner listening">BOT ATTIVO · in ascolto</span>
+            <span class="status-flag-wrap">Attivo: <strong id="bot-active-flag" class="active-yes">—</strong></span>
+          </div>
+          <p id="bot-active-label" class="status-summary">—</p>
+          <p id="bot-summary" class="status-detail">Il bot guarda i grafici e attende un segnale sulla whitelist.</p>
+        </div>
 
-  <section class="panel">
-    <h2>Apri posizione Demo</h2>
-    <p class="muted">Solo ticker della whitelist.</p>
-    <form id="open-form" class="row">
-      <label>Whitelist
-        <select name="instrumentId" id="instrument-select" required>
-          <option value="" disabled selected>Scegli un ticker</option>
-          <option th:each="c : ${whitelistChoices}"
-                  th:value="${c.instrumentId}"
-                  th:text="${c.ticker + ' · ' + c.symbol + ' #' + c.instrumentId}">BTC</option>
-        </select>
-      </label>
-      <label>Importo <input name="amount" required placeholder="50.00"/></label>
-      <button type="submit">Apri long</button>
-    </form>
-    <p id="trade-result" class="result" hidden></p>
-  </section>
+        <dl class="facts">
+          <div>
+            <dt>Posizioni del bot <button type="button" class="help-inline" data-help="owned">?</button></dt>
+            <dd id="bot-owned">Nessuna posizione aperta dal bot</dd>
+          </div>
+          <div>
+            <dt>Limiti operativi <button type="button" class="help-inline" data-help="room">?</button></dt>
+            <dd id="bot-room">—</dd>
+          </div>
+          <div>
+            <dt>Stop di perdita <button type="button" class="help-inline" data-help="stop">?</button></dt>
+            <dd id="bot-stop-label">—</dd>
+          </div>
+          <div>
+            <dt>Connessione Demo <button type="button" class="help-inline" data-help="conn">?</button></dt>
+            <dd>
+              <span th:text="${connected} ? 'ok' : 'no'">ok</span> ·
+              chiavi <span th:text="${keysReady} ? 'ok' : 'mancanti'">ok</span> ·
+              cassa <span th:text="${brokerCash}">—</span>
+            </dd>
+          </div>
+          <div>
+            <dt>Alert Telegram <button type="button" class="help-inline" data-help="alerts">?</button></dt>
+            <dd id="ctl-alerts">—</dd>
+          </div>
+        </dl>
 
-  <section class="panel">
-    <header class="row-between">
-      <h2>Portafoglio bot</h2>
-      <p id="bot-pnl-asof" class="muted">Aggiornamento PnL…</p>
-    </header>
-    <dl class="facts">
-      <div><dt>Assegnato al bot</dt><dd id="bot-assigned" th:text="${assignedBudget}">—</dd></div>
-      <div><dt>Valore posizioni aperte</dt><dd id="bot-value" th:text="${botValue}">—</dd></div>
-      <div><dt>Rendimento aggregato <span class="muted">(chiuse + aperte, live 5s)</span></dt><dd id="bot-return" th:text="${portfolioReturn}">—</dd></div>
-      <div><dt>Rendimento posizioni chiuse</dt><dd id="bot-realized">—</dd></div>
-      <div><dt>Rendimento posizioni aperte <span class="muted">(live 5s)</span></dt><dd id="bot-unrealized">—</dd></div>
-    </dl>
-    <h3 class="subhead">Posizioni aperte</h3>
-    <div id="holdings-live"></div>
-  </section>
+        <div class="divider"></div>
+        <h3 class="subhead">Controlli rapidi <button type="button" class="help-inline" data-help="emergency">?</button></h3>
+        <form id="controls-form" class="row">
+          <button type="button" id="kill-engage" class="btn danger">STOP bot</button>
+          <button type="button" id="kill-reset" class="btn primary">Riprendi bot</button>
+          <label class="inline-field">
+            <span>Soglia perdita max (EUR)</span>
+            <input id="stop-threshold" placeholder="-50"/>
+          </label>
+          <button type="button" id="stop-save" class="btn secondary">Salva soglia</button>
+        </form>
+        <p id="controls-result" class="toast" hidden></p>
+      </section>
 
-  <section class="panel">
-    <header class="row-between">
-      <h2>Whitelist</h2>
-      <p id="whitelist-asof" class="muted">Aggiornamento indipendente…</p>
-    </header>
-    <p class="muted">Cerca un ticker (consigliato) o sfoglia la categoria Crypto; ogni strumento in whitelist ha il grafico a candele.</p>
-    <form id="watchlist-picker" class="row watchlist-picker">
-      <label>Categoria
-        <select id="instrument-type" name="typeId">
-          <option value="10" selected>Crypto</option>
-          <option value="6">ETF</option>
-          <option value="5">Stocks</option>
-          <option value="4">Indices</option>
-          <option value="2">Commodity</option>
-          <option value="1">Forex</option>
-        </select>
-      </label>
-      <label>Cerca
-        <input id="instrument-query" name="q" placeholder="BTC, NVDA, SPY…" autocomplete="off"/>
-      </label>
-      <label>Strumento
-        <select id="catalog-select" name="instrument" required>
-          <option value="" disabled selected>Digita un ticker per cercare</option>
-        </select>
-      </label>
-      <button type="submit">Aggiungi</button>
-    </form>
-    <p id="watchlist-result" class="result" hidden></p>
-    <div id="crypto-grid" class="crypto-grid"></div>
-  </section>
+      <section class="panel">
+        <header class="panel-head">
+          <div>
+            <h2>Portafoglio Bot</h2>
+            <p id="bot-pnl-asof" class="muted">Aggiornamento PnL…</p>
+          </div>
+        </header>
 
-  <section class="panel">
-    <header class="row-between">
-      <h2>Operazioni</h2>
-      <p id="ops-asof" class="muted">Lettura operazioni…</p>
-    </header>
-    <p class="muted">Aperture, chiusure, profitti e perdite. La colonna Origine indica se l’ordine è del bot o manuale dalla console.</p>
-    <form id="ops-filters" class="row ops-filters">
-      <label>Tipo
-        <select id="ops-filter-tipo">
-          <option value="">Tutti</option>
-        </select>
-      </label>
-      <label>Origine
-        <select id="ops-filter-origine">
-          <option value="">Tutte</option>
-        </select>
-      </label>
-      <label>Strumento
-        <select id="ops-filter-strumento">
-          <option value="">Tutti</option>
-        </select>
-      </label>
-      <label>Esito
-        <select id="ops-filter-esito">
-          <option value="">Tutti</option>
-        </select>
-      </label>
-      <button type="button" id="ops-export" class="secondary">Esporta Excel</button>
-    </form>
-    <div id="ops-live"></div>
-  </section>
+        <div class="metric-grid">
+          <div class="metric-box">
+            <span class="metric-label">Assegnato</span>
+            <strong id="bot-assigned" th:text="${assignedBudget}">—</strong>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Valore aperto</span>
+            <strong id="bot-value" th:text="${botValue}">—</strong>
+          </div>
+          <div class="metric-box highlight">
+            <span class="metric-label">Rendimento aggregato</span>
+            <strong id="bot-return" th:text="${portfolioReturn}">—</strong>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Chiuse</span>
+            <strong id="bot-realized">—</strong>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Aperte (live 5s)</span>
+            <strong id="bot-unrealized">—</strong>
+          </div>
+        </div>
 
-  <section class="panel" id="events-panel">
-    <header class="row-between">
-      <h2>Nastro della giornata</h2>
-      <p id="events-asof" class="muted">Lettura eventi…</p>
-    </header>
-    <p class="muted">Registro cronologico persistente (<code>data/eventi/YYYY-MM-DD.jsonl</code>) di segnali, pareri AI, proposte Telegram, conferme e comandi.</p>
-    <div class="row" style="margin-bottom:0.5rem">
-      <label>Giorno
-        <select id="events-day"></select>
-      </label>
-      <label>Filtro
-        <select id="events-type-filter">
-          <option value="">Tutti</option>
-          <option value="DECISION_SIGNAL">Segnali tecnici</option>
-          <option value="AI_">Pareri & Analista AI</option>
-          <option value="PROPOSAL_">Proposte Telegram</option>
-          <option value="ORDER_">Ordini eseguiti/falliti</option>
-          <option value="BOT_">STOP / Riprendi</option>
-          <option value="DIARY_NOTE">Diario</option>
-        </select>
-      </label>
+        <div class="divider"></div>
+        <div class="row-between" style="margin-bottom:0.5rem">
+          <h3 class="subhead" style="margin:0">Posizioni aperte del bot</h3>
+          <span id="positions-asof" class="muted small">Lettura…</span>
+        </div>
+        <div id="positions-live" class="table-wrap"></div>
+        <div id="holdings-live" hidden></div>
+
+        <div class="divider"></div>
+        <h3 class="subhead">Ordine manuale Demo</h3>
+        <form id="open-form" class="row">
+          <label class="grow">
+            <span>Strumento (whitelist)</span>
+            <select name="instrumentId" id="instrument-select" required>
+              <option value="" disabled selected>Scegli un ticker</option>
+              <option th:each="c : ${whitelistChoices}"
+                      th:value="${c.instrumentId}"
+                      th:text="${c.ticker + ' · ' + c.symbol + ' #' + c.instrumentId}">BTC</option>
+            </select>
+          </label>
+          <label style="max-width:9rem">
+            <span>Importo USD</span>
+            <input name="amount" required placeholder="50.00"/>
+          </label>
+          <button type="submit" class="btn primary">Apri long</button>
+        </form>
+        <p id="trade-result" class="toast" hidden></p>
+      </section>
     </div>
-    <div id="events-live"><p class="muted">Nessun evento registrato oggi.</p></div>
-  </section>
+  </div>
+
+  <!-- ===================== TAB 2: MOTORI & AI ===================== -->
+  <div class="tab-pane" id="pane-engines" data-pane="engines">
+    <section class="panel" id="mode-panel">
+      <header class="panel-head">
+        <div>
+          <h2>Approccio operativo</h2>
+          <p class="muted" id="mode-active-desc">Scegli come il desk genera i segnali. Limiti di rischio sempre attivi.</p>
+        </div>
+        <span id="mode-active-badge" class="engine-badge">—</span>
+      </header>
+
+      <div class="mode-grid">
+        <button type="button" class="mode-card" data-mode="FULL_DETERMINISTIC">
+          <span class="mode-num">01</span>
+          <strong>Full Deterministico</strong>
+          <span>Solo regole matematiche Breakout e limiti di rischio. L'AI non interviene.</span>
+        </button>
+        <button type="button" class="mode-card" data-mode="HYBRID">
+          <span class="mode-num">02</span>
+          <strong>Ibrido · Regole + AI</strong>
+          <span>Breakout genera il segnale; Gemini (Gestore) lo approva o lo scarta.</span>
+        </button>
+        <button type="button" class="mode-card" data-mode="FULL_AI">
+          <span class="mode-num">03</span>
+          <strong>Full AI · Gemini</strong>
+          <span>Gemini analizza candele, notizie e diario per proporre ENTER / EXIT / HOLD.</span>
+        </button>
+      </div>
+
+      <div class="approval-bar">
+        <div>
+          <strong>Esecuzione ordini</strong>
+          <span class="muted small"> · vale per tutte e 3 le modalità</span>
+        </div>
+        <div class="segmented">
+          <button type="button" class="approval-btn" data-approval="REQUIRE_CONFIRMATION">Conferma Telegram (10 min)</button>
+          <button type="button" class="approval-btn" data-approval="NOTIFY_ONLY">Solo notifica (automatico Demo)</button>
+        </div>
+      </div>
+      <p id="mode-result" class="toast" hidden></p>
+    </section>
+
+    <div class="grid-2 engines-split">
+      <!-- MOTORE DETERMINISTICO -->
+      <section class="panel engine-panel" id="deterministic-engine-panel">
+        <header class="panel-head">
+          <div>
+            <h2>Motore Deterministico</h2>
+            <p class="muted">Regole Breakout &amp; limiti di rischio matematici.</p>
+          </div>
+          <span id="det-engine-state" class="engine-badge">—</span>
+        </header>
+
+        <div class="metric-grid compact" id="settings-monitor">
+          <div class="metric-box">
+            <span class="metric-label">Timeframe</span>
+            <strong id="mon-timeframe" th:text="${selectedTimeframeLabel} + ' (' + ${selectedTimeframe} + ')'">—</strong>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Bar sec</span>
+            <strong id="mon-bar" th:text="${selectedBarSeconds}">—</strong>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">N. candele</span>
+            <strong id="mon-count" th:text="${selectedCandleCount}">—</strong>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Budget</span>
+            <strong id="mon-budget" th:text="${budgetAmountInput} + ' ' + ${budgetCurrencyInput}">—</strong>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Entry lookback</span>
+            <strong id="mon-entry" th:text="${entryLookback}">—</strong>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Exit lookback</span>
+            <strong id="mon-exit" th:text="${exitLookback}">—</strong>
+          </div>
+        </div>
+        <p class="monitor-line" id="settings-summary" th:text="${settingsSummary}">—</p>
+
+        <form id="settings-form" class="row">
+          <label>
+            <span>Candela</span>
+            <select name="timeframe" id="timeframe-select" required>
+              <option th:each="i : ${candleIntervals}"
+                      th:value="${i.name}"
+                      th:selected="${i.name == selectedTimeframe}"
+                      th:text="${i.label + (i.etoroDocumented ? '' : ' · test')}">15 minuti</option>
+            </select>
+          </label>
+          <label style="max-width:7.5rem">
+            <span>Candele</span>
+            <select name="candleCount" id="candle-count-select" required>
+              <option th:each="n : ${candleCounts}"
+                      th:value="${n}"
+                      th:selected="${n == selectedCandleCount}"
+                      th:text="${n}">20</option>
+            </select>
+          </label>
+          <label style="max-width:8.5rem">
+            <span>Budget</span>
+            <input name="budgetAmount" id="budget-amount" required th:value="${budgetAmountInput}" placeholder="500.00"/>
+          </label>
+          <label style="max-width:5.5rem">
+            <span>Valuta</span>
+            <input name="budgetCurrency" id="budget-currency" required maxlength="3" th:value="${budgetCurrencyInput}" placeholder="EUR"/>
+          </label>
+          <button type="submit" class="btn primary">Salva</button>
+        </form>
+        <p id="settings-result" class="toast" hidden></p>
+
+        <div class="divider"></div>
+        <div class="row-between">
+          <div>
+            <h3 class="subhead" style="margin:0">Simulazione Paper</h3>
+            <p class="muted small" style="margin:0.15rem 0 0">Testa la regola Breakout sulle candele recenti senza inviare ordini.</p>
+          </div>
+          <button type="button" id="paper-run" class="btn secondary">Prova strategia (paper)</button>
+        </div>
+        <pre id="paper-report" class="monitor-line" style="margin-top:0.75rem" hidden></pre>
+      </section>
+
+      <!-- MOTORE AI -->
+      <section class="panel engine-panel" id="ai-engine-panel">
+        <header class="panel-head">
+          <div>
+            <h2>Motore AI (Gemini)</h2>
+            <p id="ai-status-badge" class="muted">—</p>
+          </div>
+          <span id="ai-engine-state" class="engine-badge">—</span>
+        </header>
+
+        <div class="ai-verdict-grid">
+          <div class="ai-box">
+            <span class="ai-box-label">Parere Gestore (modalità Ibrido)</span>
+            <div id="ai-verdict" class="ai-box-val">—</div>
+          </div>
+          <div class="ai-box accent-ai">
+            <span class="ai-box-label">Decisione autonoma (modalità Full AI)</span>
+            <div id="ai-full-verdict" class="ai-box-val">—</div>
+          </div>
+        </div>
+
+        <div class="divider"></div>
+        <div class="row-between" style="margin-bottom:0.5rem">
+          <h3 class="subhead" style="margin:0">Analista Pre-Apertura (08:30 + auto 30m)</h3>
+          <button type="button" id="ai-refresh-brief" class="btn secondary sm">Aggiorna notizie</button>
+        </div>
+        <div id="ai-brief" class="brief-card">—</div>
+        <div id="ai-sources" class="sources-row"></div>
+
+        <div class="divider"></div>
+        <div class="row-between" style="margin-bottom:0.4rem">
+          <h3 class="subhead" style="margin:0">Diario del desk (<code>appunti.md</code>)</h3>
+          <span id="ai-diary-count" class="muted small">—</span>
+        </div>
+        <div id="ai-diary-list" class="diary-list"></div>
+        <div class="row" style="margin-top:0.6rem">
+          <input id="ai-diary-ticker" placeholder="Ticker (es. BNKE)" style="max-width:8.5rem"/>
+          <input id="ai-diary-lesson" class="grow" placeholder="Nuovo appunto qualitativo per Gemini…"/>
+          <button type="button" id="ai-diary-add" class="btn primary sm">Salva</button>
+        </div>
+        <p id="ai-action-result" class="toast" hidden></p>
+      </section>
+    </div>
+  </div>
+
+  <!-- ===================== TAB 3: WHITELIST & GRAFICI ===================== -->
+  <div class="tab-pane" id="pane-charts" data-pane="charts">
+    <section class="panel">
+      <header class="panel-head">
+        <div>
+          <h2>Whitelist &amp; Grafici a Candele</h2>
+          <p id="whitelist-asof" class="muted">Aggiornamento indipendente…</p>
+        </div>
+        <input id="wl-local-filter" class="search-mini" placeholder="Filtra card (es. DAX, Italy…)" autocomplete="off"/>
+      </header>
+
+      <form id="watchlist-picker" class="row watchlist-picker">
+        <label style="max-width:10rem">
+          <span>Categoria</span>
+          <select id="instrument-type" name="typeId">
+            <option value="10" selected>Crypto</option>
+            <option value="6">ETF</option>
+            <option value="5">Stocks</option>
+            <option value="4">Indices</option>
+            <option value="2">Commodity</option>
+            <option value="1">Forex</option>
+          </select>
+        </label>
+        <label style="max-width:14rem">
+          <span>Cerca su eToro</span>
+          <input id="instrument-query" name="q" placeholder="SPY, EWI, DAX, BTC…" autocomplete="off"/>
+        </label>
+        <label class="grow">
+          <span>Strumento</span>
+          <select id="catalog-select" name="instrument" required>
+            <option value="" disabled selected>Digita un ticker per cercare</option>
+          </select>
+        </label>
+        <button type="submit" class="btn primary">Aggiungi</button>
+      </form>
+      <p id="watchlist-result" class="toast" hidden></p>
+      <div id="crypto-grid" class="crypto-grid"></div>
+    </section>
+  </div>
+
+  <!-- ===================== TAB 4: OPERAZIONI & NASTRO ===================== -->
+  <div class="tab-pane" id="pane-tape" data-pane="tape">
+    <section class="panel" id="events-panel">
+      <header class="panel-head">
+        <div>
+          <h2>Nastro della giornata</h2>
+          <p class="muted">Registro persistente (<code>data/eventi/YYYY-MM-DD.jsonl</code>) di segnali, pareri AI, proposte e ordini.</p>
+        </div>
+        <span id="events-asof" class="muted small">Lettura eventi…</span>
+      </header>
+      <div class="row" style="margin-bottom:0.8rem">
+        <label style="max-width:11rem">
+          <span>Giorno</span>
+          <select id="events-day"></select>
+        </label>
+        <label style="max-width:15rem">
+          <span>Filtro tipo</span>
+          <select id="events-type-filter">
+            <option value="">Tutti gli eventi</option>
+            <option value="DECISION_SIGNAL">Segnali tecnici</option>
+            <option value="AI_">Pareri &amp; Analista AI</option>
+            <option value="PROPOSAL_">Proposte Telegram</option>
+            <option value="ORDER_">Ordini eseguiti / falliti</option>
+            <option value="MODE_">Cambio modalità</option>
+            <option value="APPROVAL_">Cambio conferma</option>
+            <option value="BOT_">STOP / Riprendi</option>
+            <option value="DIARY_NOTE">Diario</option>
+          </select>
+        </label>
+      </div>
+      <div id="events-live" class="table-wrap"><p class="muted">Nessun evento registrato oggi.</p></div>
+    </section>
+
+    <section class="panel">
+      <header class="panel-head">
+        <div>
+          <h2>Storico Operazioni Demo</h2>
+          <p id="ops-asof" class="muted">Lettura operazioni…</p>
+        </div>
+        <button type="button" id="ops-export" class="btn secondary sm">Esporta CSV / Excel</button>
+      </header>
+      <form id="ops-filters" class="row ops-filters">
+        <label><span>Tipo</span><select id="ops-filter-tipo"><option value="">Tutti</option></select></label>
+        <label><span>Origine</span><select id="ops-filter-origine"><option value="">Tutte</option></select></label>
+        <label><span>Strumento</span><select id="ops-filter-strumento"><option value="">Tutti</option></select></label>
+        <label><span>Esito</span><select id="ops-filter-esito"><option value="">Tutti</option></select></label>
+      </form>
+      <div id="ops-live" class="table-wrap"></div>
+    </section>
+  </div>
 </main>
+
+<dialog id="status-help-dialog" class="help-dialog">
+  <form method="dialog" class="help-dialog-inner">
+    <header class="panel-head" style="margin-bottom:0.5rem">
+      <h3 id="status-help-title" style="margin:0">Guida stato bot</h3>
+      <button type="submit" class="btn secondary sm">Chiudi</button>
+    </header>
+    <div id="status-help-body" class="help-dialog-body"></div>
+  </form>
+</dialog>
+
 <script th:src="@{/console.js(v=${#dates.createNow().getTime()})}"></script>
 </body>
 </html>

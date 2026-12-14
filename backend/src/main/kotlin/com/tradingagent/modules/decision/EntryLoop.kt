@@ -35,6 +35,7 @@ class EntryLoop(
     private val barSeconds: Long = 300,
     private val graceSeconds: Long = 5,
     private val interval: Duration? = null,
+    private val stopOnFinished: Boolean = true,
     private val onRecorded: (RecordedDecision) -> Unit = {},
 ) {
     @Volatile
@@ -59,7 +60,7 @@ class EntryLoop(
                     continue
                 }
                 onRecorded(recorded)
-                if (EntryPace.finished(recorded.rule.reason)) {
+                if (stopOnFinished && EntryPace.finished(recorded.rule.reason)) {
                     accepting = false
                 }
             }

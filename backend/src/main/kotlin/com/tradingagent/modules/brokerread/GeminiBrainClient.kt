@@ -7,6 +7,9 @@ import com.tradingagent.modules.brain.AnalystBrain
 import com.tradingagent.modules.brain.AnalystBrief
 import com.tradingagent.modules.brain.AnalystRequest
 import com.tradingagent.modules.brain.BrainConfidence
+import com.tradingagent.modules.brain.FullAiBrain
+import com.tradingagent.modules.brain.FullAiRequest
+import com.tradingagent.modules.brain.FullAiVerdict
 import com.tradingagent.modules.brain.ManagerBrain
 import com.tradingagent.modules.brain.ManagerDecision
 import com.tradingagent.modules.brain.ManagerRequest
@@ -52,7 +55,7 @@ class GeminiBrainClient(
     private val keys: () -> GeminiKeySlot = { GeminiKeySlot.fromEnvironment() },
     private val clock: () -> Instant = Instant::now,
     private val mapper: ObjectMapper = jacksonObjectMapper(),
-) : AnalystBrain, ManagerBrain {
+) : AnalystBrain, ManagerBrain, FullAiBrain {
 
     override fun summarize(request: AnalystRequest): AnalystBrief {
         val slot = keys()
@@ -127,6 +130,54 @@ class GeminiBrainClient(
         return parseManagerResponse(response.body, "gemini:${slot.model}")
     }
 
+    override fun decide(request: FullAiRequest): FullAiVerdict {
+        val slot = keys()
+        if (!slot.configured) {
+            return FullAiVerdict(
+                action = "HOLD",
+                instrumentId = null,
+                reason = "Chiave GEMINI_API_KEY assente: Full AI fermo.",
+                confidence = BrainConfidence.BASSA,
+                provider = "gemini:${slot.model}",
+                evaluatedAt = request.asOf,
+            )
+        }
+        if (request.candidates.isEmpty()) {
+            return FullAiVerdict(
+                action = "HOLD",
+                instrumentId = null,
+                reason = "Nessun candidato disponibile per la valutazione Full AI.",
+                confidence = BrainConfidence.BASSA,
+                provider = "gemini:${slot.model}",
+                evaluatedAt = request.asOf,
+            )
+        }
+        val payload = buildFullAiPayload(request)
+        val response = try {
+            transport.post(endpointFor(slot.model), slot.headers(), payload)
+        } catch (_: Exception) {
+            return FullAiVerdict(
+                action = "HOLD",
+                instrumentId = null,
+                reason = "Full AI Gemini in timeout o non raggiungibile: attende.",
+                confidence = BrainConfidence.BASSA,
+                provider = "gemini:${slot.model}",
+                evaluatedAt = clock(),
+            )
+        }
+        if (response.status != 200) {
+            return FullAiVerdict(
+                action = "HOLD",
+                instrumentId = null,
+                reason = "Full AI Gemini ha restituito HTTP ${response.status}: attende.",
+                confidence = BrainConfidence.BASSA,
+                provider = "gemini:${slot.model}",
+                evaluatedAt = clock(),
+            )
+        }
+        return parseFullAiResponse(response.body, "gemini:${slot.model}")
+    }
+
     internal fun buildAnalystPayload(request: AnalystRequest): String {
         val notesBlock = if (request.diaryNotes.isEmpty()) {
             "Nessun appunto precedente."
@@ -150,7 +201,7 @@ class GeminiBrainClient(
             ),
             "generationConfig" to mapOf(
                 "temperature" to 0.2,
-                "maxOutputTokens" to 600,
+                "maxOutputTokens" to 1500,
             ),
         )
         return mapper.writeValueAsString(root)
@@ -191,7 +242,54 @@ class GeminiBrainClient(
             ),
             "generationConfig" to mapOf(
                 "temperature" to 0.1,
-                "maxOutputTokens" to 200,
+                "maxOutputTokens" to 1500,
+                "responseMimeType" to "application/json",
+                "responseSchema" to schema,
+            ),
+        )
+        return mapper.writeValueAsString(root)
+    }
+
+    internal fun buildFullAiPayload(request: FullAiRequest): String {
+        val briefText = request.morningBrief?.summary?.takeIf { it.isNotBlank() } ?: "Nessuna nota del mattino."
+        val notesText = if (request.diaryNotes.isEmpty()) "Nessuno." else request.diaryNotes.joinToString(" | ")
+        val investedLabel = "${BigDecimal.valueOf(request.investedMinor).movePointLeft(2).stripTrailingZeros().toPlainString()} USD"
+        val maxExposureLabel = "${BigDecimal.valueOf(request.maxExposureMinor).movePointLeft(2).stripTrailingZeros().toPlainString()} USD"
+        val candidatesBlock = request.candidates.take(18).joinToString("\n") { c ->
+            val state = when {
+                c.heldByBot -> "APERTO_DAL_BOT"
+                c.entryAllowed -> "APRIBILE"
+                else -> "BLOCCATO"
+            }
+            "- id=${c.instrumentId} (${c.label}) [$state] close=${c.lastClose} high=${c.lastHigh} low=${c.lastLow} ultime_chiusure=[${c.recentCloses.joinToString(",")}]"
+        }
+        val prompt = buildString {
+            appendLine("Sei il decisore autonomo (Full AI) di un desk di trading simulato su Demo eToro.")
+            appendLine("Puoi proporre al massimo UNA azione tra: ENTER (solo su un titolo [APRIBILE]), EXIT (solo su un titolo [APERTO_DAL_BOT]), oppure HOLD.")
+            appendLine("Posizioni aperte: ${request.openPositionsCount}/${request.maxPositions} | Investito: $investedLabel / tetto $maxExposureLabel")
+            appendLine("Note del mattino: $briefText")
+            appendLine("Appunti del desk: $notesText")
+            appendLine("Titoli e ultime candele:")
+            appendLine(candidatesBlock)
+            appendLine("Rispondi ESCLUSIVAMENTE in JSON: azione ('ENTER'|'EXIT'|'HOLD'), instrument_id (stringa id o vuota se HOLD), perche (una frase chiara in italiano), fiducia ('BASSA'|'MEDIA'|'ALTA').")
+        }
+        val schema = mapOf(
+            "type" to "OBJECT",
+            "properties" to mapOf(
+                "azione" to mapOf("type" to "STRING", "enum" to listOf("ENTER", "EXIT", "HOLD")),
+                "instrument_id" to mapOf("type" to "STRING"),
+                "perche" to mapOf("type" to "STRING"),
+                "fiducia" to mapOf("type" to "STRING", "enum" to listOf("BASSA", "MEDIA", "ALTA")),
+            ),
+            "required" to listOf("azione", "instrument_id", "perche", "fiducia"),
+        )
+        val root = mapOf(
+            "contents" to listOf(
+                mapOf("parts" to listOf(mapOf("text" to prompt))),
+            ),
+            "generationConfig" to mapOf(
+                "temperature" to 0.15,
+                "maxOutputTokens" to 1500,
                 "responseMimeType" to "application/json",
                 "responseSchema" to schema,
             ),
@@ -251,12 +349,49 @@ class GeminiBrainClient(
         )
     }
 
+    private fun parseFullAiResponse(body: String, provider: String): FullAiVerdict {
+        fun hold(msg: String) = FullAiVerdict("HOLD", null, msg, BrainConfidence.BASSA, provider, clock())
+        val root = runCatching { mapper.readTree(body) }.getOrNull() ?: return hold("Risposta Full AI non leggibile.")
+        val candidate = root.path("candidates").firstOrNull() ?: return hold("Nessuna risposta Full AI.")
+        val rawJson = extractCandidateText(candidate) ?: return hold("Risposta vuota Full AI.")
+        val parsed = runCatching { mapper.readTree(stripJsonFence(rawJson)) }.getOrNull() ?: return hold("JSON Full AI non valido.")
+        val actionRaw = parsed.get("azione")?.takeIf { it.isTextual }?.asText()?.trim()?.uppercase()
+        val instId = parsed.get("instrument_id")?.takeIf { it.isTextual }?.asText()?.trim()?.ifBlank { null }
+        val reason = parsed.get("perche")?.takeIf { it.isTextual }?.asText()?.trim()?.takeIf { it.isNotEmpty() }
+        val confRaw = parsed.get("fiducia")?.takeIf { it.isTextual }?.asText()?.trim()?.uppercase()
+        val action = when (actionRaw) {
+            "ENTER", "EXIT", "HOLD" -> actionRaw
+            else -> null
+        }
+        val confidence = when (confRaw) {
+            "BASSA" -> BrainConfidence.BASSA
+            "MEDIA" -> BrainConfidence.MEDIA
+            "ALTA" -> BrainConfidence.ALTA
+            else -> null
+        }
+        if (action == null || reason == null || confidence == null) {
+            return hold("Campi mancanti nel JSON Full AI.")
+        }
+        if ((action == "ENTER" || action == "EXIT") && instId == null) {
+            return hold("Full AI non ha indicato instrument_id valido.")
+        }
+        return FullAiVerdict(
+            action = action,
+            instrumentId = if (action == "HOLD") null else instId,
+            reason = reason.take(280),
+            confidence = confidence,
+            provider = provider,
+            evaluatedAt = clock(),
+        )
+    }
+
     private fun extractCandidateText(candidate: JsonNode): String? {
         val parts = candidate.path("content").path("parts")
         if (!parts.isArray || parts.isEmpty) {
             return null
         }
         val joined = parts.mapNotNull { part ->
+            if (part.path("thought").asBoolean(false)) return@mapNotNull null
             part.get("text")?.takeIf { it.isTextual }?.asText()
         }.joinToString("\n").trim()
         return joined.ifEmpty { null }

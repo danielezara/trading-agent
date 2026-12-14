@@ -3,6 +3,10 @@ package com.tradingagent.modules.approval
 import com.tradingagent.modules.audit.DeskEventJournal
 import com.tradingagent.modules.brain.DiaryStore
 import com.tradingagent.modules.brokerread.DemoOpenResult
+import com.tradingagent.modules.configuration.ApprovalPolicyStore
+import com.tradingagent.modules.configuration.DecisionMode
+import com.tradingagent.modules.configuration.DecisionModeStore
+import com.tradingagent.modules.configuration.ExecutionApprovalMode
 import com.tradingagent.modules.notify.InlineButton
 import com.tradingagent.modules.notify.TelegramCallbackEvent
 import com.tradingagent.modules.notify.TelegramClient
@@ -31,6 +35,8 @@ class TelegramApprovalCoordinator(
     private val executeProposal: (TradeProposal) -> DemoOpenResult,
     private val statusTextProvider: () -> String,
     private val eventJournal: DeskEventJournal? = null,
+    private val decisionModeStore: DecisionModeStore? = null,
+    private val approvalPolicyStore: ApprovalPolicyStore? = null,
     private val clock: () -> Instant = Instant::now,
 ) {
     private val running = AtomicBoolean(false)
@@ -275,15 +281,77 @@ class TelegramApprovalCoordinator(
                 }
             }
             "/diario" -> handleDiaryCommand(arg)
+            "/modo" -> handleModeCommand(arg)
+            "/conferma" -> handleApprovalModeCommand(arg)
             "/start", "/aiuto" -> telegram.sendMessage(
                 "SIMULAZIONE · Comandi disponibili:\n" +
                     "/stato — stato bot e posizioni\n" +
+                    "/modo [deterministico|ibrido|ai] — cambia approccio\n" +
+                    "/conferma [on|off] — conferma Telegram oppure solo notifica\n" +
                     "/stop — ferma subito il bot\n" +
                     "/riprendi — riattiva il bot\n" +
                     "/riproponi — reinvia l'ultima proposta in attesa\n" +
                     "/diario [TICKER] [nota] — leggi o aggiungi appunti",
             )
         }
+    }
+
+    private fun handleApprovalModeCommand(arg: String) {
+        val store = approvalPolicyStore
+        if (store == null) {
+            telegram.sendMessage("SIMULAZIONE · Cambio modalità conferma non disponibile.")
+            return
+        }
+        if (arg.isBlank()) {
+            val cur = store.current()
+            telegram.sendMessage(
+                "SIMULAZIONE · Esecuzione attuale: ${cur.label}.\n" +
+                    "Usa /conferma on (chiedi sì) oppure /conferma off (solo notifica).",
+            )
+            return
+        }
+        val parsed = ExecutionApprovalMode.parse(arg)
+        if (parsed == null) {
+            telegram.sendMessage("SIMULAZIONE · Valore non riconosciuto. Usa: /conferma on oppure /conferma off.")
+            return
+        }
+        store.set(parsed)
+        telegram.sendMessage("SIMULAZIONE · Esecuzione impostata su: ${parsed.label}.")
+        eventJournal?.record(
+            type = "APPROVAL_MODE_CHANGED",
+            summary = "Conferma esecuzione cambiata via Telegram in ${parsed.label}",
+            detail = mapOf("source" to "Telegram", "mode" to parsed.name),
+            at = clock(),
+        )
+    }
+
+    private fun handleModeCommand(arg: String) {
+        val store = decisionModeStore
+        if (store == null) {
+            telegram.sendMessage("SIMULAZIONE · Cambio modalità non disponibile.")
+            return
+        }
+        if (arg.isBlank()) {
+            val cur = store.current()
+            telegram.sendMessage(
+                "SIMULAZIONE · Modalità attuale: ${cur.label} (${cur.name}).\n" +
+                    "Usa /modo deterministico | ibrido | ai",
+            )
+            return
+        }
+        val parsed = DecisionMode.parse(arg)
+        if (parsed == null) {
+            telegram.sendMessage("SIMULAZIONE · Modalità non riconosciuta. Usa: deterministico, ibrido, oppure ai.")
+            return
+        }
+        store.set(parsed)
+        telegram.sendMessage("SIMULAZIONE · Modalità cambiata in: ${parsed.label}.")
+        eventJournal?.record(
+            type = "MODE_CHANGED",
+            summary = "Modalità cambiata via Telegram in ${parsed.label}",
+            detail = mapOf("source" to "Telegram", "mode" to parsed.name),
+            at = clock(),
+        )
     }
 
     private fun handleDiaryCommand(arg: String) {
