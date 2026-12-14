@@ -173,7 +173,57 @@ async function addToWatchlist(event) {
       return;
     }
     result.textContent = `OK · aggiunto ${body.ticker || body.instrument_id}`;
-    await refreshWhitelist();
+    await async function refreshEvents() {
+  const container = document.getElementById("events-live");
+  const asof = document.getElementById("events-asof");
+  const daySelect = document.getElementById("events-day");
+  const filterSelect = document.getElementById("events-type-filter");
+  if (!container) return;
+  const selectedDay = daySelect?.value || "";
+  const url = selectedDay
+    ? `/api/v1/demo/events?date=${encodeURIComponent(selectedDay)}&limit=100`
+    : "/api/v1/demo/events?limit=100";
+  try {
+    const response = await fetch(url, { cache: "no-store" });
+    if (!response.ok) throw new Error("events failed");
+    const body = await response.json();
+    if (daySelect && Array.isArray(body.days)) {
+      const current = selectedDay || body.date || "";
+      daySelect.innerHTML = body.days.map((d) => {
+        const sel = d === current ? " selected" : "";
+        return `<option value="${escapeHtml(d)}"${sel}>${escapeHtml(d)}</option>`;
+      }).join("");
+    }
+    const prefix = filterSelect?.value || "";
+    const events = (body.events || []).filter((e) => !prefix || String(e.type || "").startsWith(prefix));
+    if (!events.length) {
+      container.innerHTML = `<p class="muted">Nessun evento per il filtro selezionato.</p>`;
+    } else {
+      const rows = events.map((e) => {
+        const time = e.at ? new Date(e.at).toLocaleTimeString("it-IT") : "—";
+        const inst = e.instrument_label || e.instrument_id || "—";
+        return `<tr>
+          <td>${escapeHtml(time)}</td>
+          <td><code>${escapeHtml(e.type)}</code></td>
+          <td>${escapeHtml(inst)}</td>
+          <td>${escapeHtml(e.summary)}</td>
+        </tr>`;
+      }).join("");
+      container.innerHTML = `<table>
+        <thead><tr><th>Ora</th><th>Tipo</th><th>Strumento</th><th>Dettaglio</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>`;
+    }
+    if (asof) asof.textContent = `Aggiornato · ${new Date().toLocaleTimeString("it-IT")}`;
+  } catch (_) {
+    if (asof) asof.textContent = "Nastro non disponibile";
+  }
+}
+
+document.getElementById("events-day")?.addEventListener("change", refreshEvents);
+document.getElementById("events-type-filter")?.addEventListener("change", refreshEvents);
+
+refreshWhitelist();
   } catch (error) {
     result.textContent = "Aggiunta non riuscita";
   }
@@ -207,7 +257,57 @@ async function removeFromWatchlist(id) {
       return;
     }
     if (result) result.textContent = "OK · rimosso dalla whitelist";
-    await refreshWhitelist();
+    await async function refreshEvents() {
+  const container = document.getElementById("events-live");
+  const asof = document.getElementById("events-asof");
+  const daySelect = document.getElementById("events-day");
+  const filterSelect = document.getElementById("events-type-filter");
+  if (!container) return;
+  const selectedDay = daySelect?.value || "";
+  const url = selectedDay
+    ? `/api/v1/demo/events?date=${encodeURIComponent(selectedDay)}&limit=100`
+    : "/api/v1/demo/events?limit=100";
+  try {
+    const response = await fetch(url, { cache: "no-store" });
+    if (!response.ok) throw new Error("events failed");
+    const body = await response.json();
+    if (daySelect && Array.isArray(body.days)) {
+      const current = selectedDay || body.date || "";
+      daySelect.innerHTML = body.days.map((d) => {
+        const sel = d === current ? " selected" : "";
+        return `<option value="${escapeHtml(d)}"${sel}>${escapeHtml(d)}</option>`;
+      }).join("");
+    }
+    const prefix = filterSelect?.value || "";
+    const events = (body.events || []).filter((e) => !prefix || String(e.type || "").startsWith(prefix));
+    if (!events.length) {
+      container.innerHTML = `<p class="muted">Nessun evento per il filtro selezionato.</p>`;
+    } else {
+      const rows = events.map((e) => {
+        const time = e.at ? new Date(e.at).toLocaleTimeString("it-IT") : "—";
+        const inst = e.instrument_label || e.instrument_id || "—";
+        return `<tr>
+          <td>${escapeHtml(time)}</td>
+          <td><code>${escapeHtml(e.type)}</code></td>
+          <td>${escapeHtml(inst)}</td>
+          <td>${escapeHtml(e.summary)}</td>
+        </tr>`;
+      }).join("");
+      container.innerHTML = `<table>
+        <thead><tr><th>Ora</th><th>Tipo</th><th>Strumento</th><th>Dettaglio</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>`;
+    }
+    if (asof) asof.textContent = `Aggiornato · ${new Date().toLocaleTimeString("it-IT")}`;
+  } catch (_) {
+    if (asof) asof.textContent = "Nastro non disponibile";
+  }
+}
+
+document.getElementById("events-day")?.addEventListener("change", refreshEvents);
+document.getElementById("events-type-filter")?.addEventListener("change", refreshEvents);
+
+refreshWhitelist();
   } catch (error) {
     if (result) result.textContent = "Rimozione non riuscita";
   }
@@ -704,6 +804,59 @@ function openStatusHelp(topic = "all") {
   if (typeof dialog.showModal === "function") dialog.showModal();
 }
 
+function renderPendingProposals(proposals) {
+  const container = document.getElementById("proposals-live");
+  if (!container) return;
+  if (!proposals || !proposals.length) {
+    container.innerHTML = `<p class="muted">Nessuna proposta in attesa.</p>`;
+    return;
+  }
+  const rows = proposals.map((p) => {
+    const exp = p.expires_at ? new Date(p.expires_at).toLocaleTimeString("it-IT") : "—";
+    const amt = p.amount_usd ? `${p.amount_usd} USD` : "chiusura";
+    return `<tr>
+      <td><code>#${escapeHtml(p.id)}</code></td>
+      <td>${escapeHtml(p.action)}</td>
+      <td>${escapeHtml(p.instrument_label)} (#${escapeHtml(p.instrument_id)})</td>
+      <td>${escapeHtml(amt)}</td>
+      <td>${escapeHtml(p.manager_decision)} (${escapeHtml(p.manager_confidence)}) · ${escapeHtml(p.manager_reason || "")}</td>
+      <td>${escapeHtml(exp)}</td>
+      <td class="row" style="gap:0.4rem">
+        <button type="button" onclick="actOnProposal('${escapeHtml(p.id)}', 'approve')">✅ Procedi</button>
+        <button type="button" class="danger" onclick="actOnProposal('${escapeHtml(p.id)}', 'reject')">❌ Lascia stare</button>
+      </td>
+    </tr>`;
+  }).join("");
+  container.innerHTML = `<table>
+    <thead><tr><th>ID</th><th>Azione</th><th>Strumento</th><th>Importo</th><th>Parere AI</th><th>Scade</th><th></th></tr></thead>
+    <tbody>${rows}</tbody>
+  </table>`;
+}
+
+async function actOnProposal(id, action) {
+  const resEl = document.getElementById("proposals-result");
+  if (resEl) {
+    resEl.hidden = false;
+    resEl.textContent = action === "approve" ? "Invio ordine Demo…" : "Rifiuto proposta…";
+  }
+  try {
+    const response = await fetch(`/api/v1/demo/proposals/${encodeURIComponent(id)}/${action}`, { method: "POST" });
+    const body = await response.json();
+    if (resEl) {
+      resEl.hidden = false;
+      resEl.textContent = body.message || "Operazione completata.";
+    }
+    refreshBotStatus();
+    refreshBotPortfolio({ fresh: true });
+    refreshOperations();
+  } catch (_) {
+    if (resEl) {
+      resEl.hidden = false;
+      resEl.textContent = "Errore nella richiesta.";
+    }
+  }
+}
+
 async function refreshBotStatus() {
   const asof = document.getElementById("bot-status-asof");
   try {
@@ -736,6 +889,13 @@ async function refreshBotStatus() {
     set("bot-room", body.room_label || "—");
     set("bot-stop-label", body.stop_label || "—");
     set("ctl-alerts", body.alerts_configured ? "ok" : "non configurati");
+    set("ai-status-badge", body.ai_configured ? `attivo · ${body.ai_model}` : "disattivato (imposta GEMINI_API_KEY)");
+    set("ai-verdict", `${body.last_ai_decision || "—"} (${body.last_ai_confidence || "—"}) · ${body.last_ai_reason || "—"}`);
+    set("ai-brief", body.morning_brief_summary || "—");
+    set("ai-sources", (body.morning_brief_sources || []).length ? body.morning_brief_sources.join(" | ") : "—");
+    set("ai-diary-count", `${body.diary_notes_count || 0} appunti salvati`);
+    set("approval-mode-badge", body.approval_mode === "TELEGRAM" ? "conferma Telegram attiva (10 min)" : "automatico (Telegram non attivo)");
+    renderPendingProposals(body.pending_proposals || []);
     if (asof) asof.textContent = `Aggiornato · ${new Date().toLocaleString("it-IT")}`;
   } catch (error) {
     if (asof) asof.textContent = "Stato non disponibile";
@@ -807,6 +967,48 @@ document.getElementById("paper-run")?.addEventListener("click", async () => {
   showControlsResult(`Paper: ${body.entries || 0} entry / ${body.exits || 0} exit`);
 });
 
+document.getElementById("ai-refresh-brief")?.addEventListener("click", async () => {
+  const resEl = document.getElementById("ai-action-result");
+  if (resEl) {
+    resEl.hidden = false;
+    resEl.textContent = "Aggiornamento notizie con Gemini Analista…";
+  }
+  const response = await fetch("/api/v1/demo/ai/brief", { method: "POST" });
+  const body = await response.json();
+  if (resEl) {
+    resEl.hidden = false;
+    resEl.textContent = `Analista (${body.provider}): ${body.summary}`;
+  }
+  refreshBotStatus();
+});
+
+document.getElementById("ai-diary-add")?.addEventListener("click", async () => {
+  const ticker = document.getElementById("ai-diary-ticker")?.value?.trim() || "GENERALE";
+  const lessonInput = document.getElementById("ai-diary-lesson");
+  const lesson = lessonInput?.value?.trim() || "";
+  const resEl = document.getElementById("ai-action-result");
+  if (!lesson) {
+    if (resEl) {
+      resEl.hidden = false;
+      resEl.textContent = "Inserisci il testo dell'appunto.";
+    }
+    return;
+  }
+  const response = await fetch("/api/v1/demo/ai/diary", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ticker, lesson }),
+  });
+  if (response.ok) {
+    if (lessonInput) lessonInput.value = "";
+    if (resEl) {
+      resEl.hidden = false;
+      resEl.textContent = `Appunto salvato per ${ticker}.`;
+    }
+    refreshBotStatus();
+  }
+});
+
 document.getElementById("watchlist-picker")?.addEventListener("submit", addToWatchlist);
 document.getElementById("instrument-type")?.addEventListener("change", () => {
   loadCatalogInstruments();
@@ -823,11 +1025,63 @@ const catalogHint = document.getElementById("catalog-select");
 if (catalogHint) {
   catalogHint.innerHTML = `<option value="" disabled selected>Digita un ticker per cercare</option>`;
 }
+async function refreshEvents() {
+  const container = document.getElementById("events-live");
+  const asof = document.getElementById("events-asof");
+  const daySelect = document.getElementById("events-day");
+  const filterSelect = document.getElementById("events-type-filter");
+  if (!container) return;
+  const selectedDay = daySelect?.value || "";
+  const url = selectedDay
+    ? `/api/v1/demo/events?date=${encodeURIComponent(selectedDay)}&limit=100`
+    : "/api/v1/demo/events?limit=100";
+  try {
+    const response = await fetch(url, { cache: "no-store" });
+    if (!response.ok) throw new Error("events failed");
+    const body = await response.json();
+    if (daySelect && Array.isArray(body.days)) {
+      const current = selectedDay || body.date || "";
+      daySelect.innerHTML = body.days.map((d) => {
+        const sel = d === current ? " selected" : "";
+        return `<option value="${escapeHtml(d)}"${sel}>${escapeHtml(d)}</option>`;
+      }).join("");
+    }
+    const prefix = filterSelect?.value || "";
+    const events = (body.events || []).filter((e) => !prefix || String(e.type || "").startsWith(prefix));
+    if (!events.length) {
+      container.innerHTML = `<p class="muted">Nessun evento per il filtro selezionato.</p>`;
+    } else {
+      const rows = events.map((e) => {
+        const time = e.at ? new Date(e.at).toLocaleTimeString("it-IT") : "—";
+        const inst = e.instrument_label || e.instrument_id || "—";
+        return `<tr>
+          <td>${escapeHtml(time)}</td>
+          <td><code>${escapeHtml(e.type)}</code></td>
+          <td>${escapeHtml(inst)}</td>
+          <td>${escapeHtml(e.summary)}</td>
+        </tr>`;
+      }).join("");
+      container.innerHTML = `<table>
+        <thead><tr><th>Ora</th><th>Tipo</th><th>Strumento</th><th>Dettaglio</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>`;
+    }
+    if (asof) asof.textContent = `Aggiornato · ${new Date().toLocaleTimeString("it-IT")}`;
+  } catch (_) {
+    if (asof) asof.textContent = "Nastro non disponibile";
+  }
+}
+
+document.getElementById("events-day")?.addEventListener("change", refreshEvents);
+document.getElementById("events-type-filter")?.addEventListener("change", refreshEvents);
+
 refreshWhitelist();
 refreshBotPortfolio({ fresh: true });
 refreshOperations();
 refreshBotStatus();
+refreshEvents();
 setInterval(refreshWhitelist, 8000);
 setInterval(() => refreshBotPortfolio({ fresh: true }), 5000);
 setInterval(refreshOperations, 8000);
 setInterval(refreshBotStatus, 5000);
+setInterval(refreshEvents, 8000);

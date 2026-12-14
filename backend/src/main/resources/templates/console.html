@@ -68,6 +68,48 @@
     <pre id="paper-report" class="monitor-line" hidden></pre>
   </section>
 
+  <section class="panel">
+    <header class="row-between">
+      <h2>Cervello AI (Gemini)</h2>
+      <p id="ai-status-badge" class="muted" style="margin:0">—</p>
+    </header>
+    <dl class="facts status-facts">
+      <div>
+        <dt>Ultimo parere Gestore</dt>
+        <dd id="ai-verdict">—</dd>
+      </div>
+      <div>
+        <dt>Note Analista (pre-apertura)</dt>
+        <dd id="ai-brief">—</dd>
+      </div>
+      <div>
+        <dt>Fonti Analista</dt>
+        <dd id="ai-sources">—</dd>
+      </div>
+      <div>
+        <dt>Diario del desk (appunti.md)</dt>
+        <dd id="ai-diary-count">—</dd>
+      </div>
+    </dl>
+    <div class="row" style="margin-top:0.5rem">
+      <button type="button" id="ai-refresh-brief" class="secondary">Aggiorna notizie (Analista)</button>
+      <input id="ai-diary-ticker" placeholder="Ticker (es. BTC)" style="max-width:140px"/>
+      <input id="ai-diary-lesson" placeholder="Nuovo appunto (es. evitare aperture su news FOMC)"/>
+      <button type="button" id="ai-diary-add" class="secondary">Aggiungi appunto</button>
+    </div>
+    <p id="ai-action-result" class="result" hidden></p>
+  </section>
+
+  <section class="panel" id="proposals-panel">
+    <header class="row-between">
+      <h2>Proposte in attesa (Telegram)</h2>
+      <p id="approval-mode-badge" class="muted" style="margin:0">—</p>
+    </header>
+    <p class="muted">Quando Telegram è attivo, ogni operazione aspetta il tuo «✅ Procedi» entro 10 minuti.</p>
+    <div id="proposals-live"><p class="muted">Nessuna proposta in attesa.</p></div>
+    <p id="proposals-result" class="result" hidden></p>
+  </section>
+
   <dialog id="status-help-dialog" class="help-dialog">
     <form method="dialog" class="help-dialog-inner">
       <header class="row-between">
@@ -220,6 +262,31 @@
       <button type="button" id="ops-export" class="secondary">Esporta Excel</button>
     </form>
     <div id="ops-live"></div>
+  </section>
+
+  <section class="panel" id="events-panel">
+    <header class="row-between">
+      <h2>Nastro della giornata</h2>
+      <p id="events-asof" class="muted">Lettura eventi…</p>
+    </header>
+    <p class="muted">Registro cronologico persistente (<code>data/eventi/YYYY-MM-DD.jsonl</code>) di segnali, pareri AI, proposte Telegram, conferme e comandi.</p>
+    <div class="row" style="margin-bottom:0.5rem">
+      <label>Giorno
+        <select id="events-day"></select>
+      </label>
+      <label>Filtro
+        <select id="events-type-filter">
+          <option value="">Tutti</option>
+          <option value="DECISION_SIGNAL">Segnali tecnici</option>
+          <option value="AI_">Pareri & Analista AI</option>
+          <option value="PROPOSAL_">Proposte Telegram</option>
+          <option value="ORDER_">Ordini eseguiti/falliti</option>
+          <option value="BOT_">STOP / Riprendi</option>
+          <option value="DIARY_NOTE">Diario</option>
+        </select>
+      </label>
+    </div>
+    <div id="events-live"><p class="muted">Nessun evento registrato oggi.</p></div>
   </section>
 </main>
 <script th:src="@{/console.js(v=${#dates.createNow().getTime()})}"></script>

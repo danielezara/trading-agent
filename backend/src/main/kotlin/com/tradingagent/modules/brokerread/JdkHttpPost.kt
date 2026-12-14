@@ -10,7 +10,9 @@ fun interface HttpPost {
     fun post(uri: URI, headers: Map<String, String>, body: String): InboundHttp
 }
 
-class JdkHttpPost : HttpPost {
+class JdkHttpPost(
+    private val timeout: Duration = Duration.ofSeconds(5),
+) : HttpPost {
     private val client: HttpClient = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(5))
         .followRedirects(HttpClient.Redirect.NEVER)
@@ -18,7 +20,7 @@ class JdkHttpPost : HttpPost {
 
     override fun post(uri: URI, headers: Map<String, String>, body: String): InboundHttp {
         val builder = HttpRequest.newBuilder(uri)
-            .timeout(Duration.ofSeconds(5))
+            .timeout(timeout)
             .POST(HttpRequest.BodyPublishers.ofString(body))
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")

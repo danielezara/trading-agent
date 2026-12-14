@@ -1,7 +1,18 @@
 package com.tradingagent.config
 
+import com.tradingagent.modules.approval.ProposalStore
+import com.tradingagent.modules.approval.TelegramApprovalCoordinator
 import com.tradingagent.modules.audit.AuditLog
+import com.tradingagent.modules.audit.DeskEventJournal
+import com.tradingagent.modules.brain.AnalystBrain
+import com.tradingagent.modules.brain.DiaryStore
+import com.tradingagent.modules.brain.DisabledAnalystBrain
+import com.tradingagent.modules.brain.DisabledManagerBrain
+import com.tradingagent.modules.brain.ManagerBrain
+import com.tradingagent.modules.brain.MorningBriefService
 import com.tradingagent.modules.brokerread.CapabilityProbe
+import com.tradingagent.modules.brokerread.GeminiBrainClient
+import com.tradingagent.modules.brokerread.GeminiKeySlot
 import com.tradingagent.modules.brokerread.CashBalanceRead
 import com.tradingagent.modules.brokerread.CashMovementRead
 import com.tradingagent.modules.brokerread.DemoCashBalanceRead
@@ -29,6 +40,7 @@ import com.tradingagent.modules.brokerread.DemoPositionQuotes
 import com.tradingagent.modules.brokerread.InstrumentNameRead
 import com.tradingagent.modules.brokerread.JdkHttpGet
 import com.tradingagent.modules.brokerread.PositionQuoteRead
+import com.tradingagent.modules.brokerread.TelegramHttpClient
 import com.tradingagent.modules.brokerread.WhitelistMarketData
 import com.tradingagent.modules.chat.ChatQuery
 import com.tradingagent.modules.configuration.CandleInterval
@@ -52,6 +64,7 @@ import com.tradingagent.modules.ingestion.IngestionPipeline
 import com.tradingagent.modules.ingestion.LivePriceLookup
 import com.tradingagent.modules.ingestion.ObservationPrices
 import com.tradingagent.modules.ledger.Ledger
+import com.tradingagent.modules.notify.TelegramClient
 import com.tradingagent.modules.oms.OrderIntentService
 import com.tradingagent.modules.operational.OperationalStateService
 import com.tradingagent.modules.outbox.OutboxDispatcher
@@ -129,6 +142,49 @@ class ModuleConfiguration {
     @Bean fun tradeAlert(): com.tradingagent.modules.notify.TradeAlert =
         com.tradingagent.modules.notify.TelegramTradeAlert.fromEnvironment()
 
+    @Bean fun telegramClient(): TelegramClient = TelegramHttpClient.fromEnvironment(System.getenv())
+
+    @Bean fun proposalStore(): ProposalStore = ProposalStore()
+
+    @Bean fun diaryStore() = DiaryStore()
+
+    @Bean fun geminiKeySlot() = GeminiKeySlot.fromEnvironment(System.getenv())
+
+    @Bean
+    fun geminiBrainClient(geminiKeySlot: GeminiKeySlot) = GeminiBrainClient(
+        transport = JdkHttpPost(java.time.Duration.ofSeconds(20)),
+        keys = { GeminiKeySlot.fromEnvironment(System.getenv()) },
+    )
+
+    @Bean
+    fun analystBrain(geminiBrainClient: GeminiBrainClient, geminiKeySlot: GeminiKeySlot): AnalystBrain =
+        if (geminiKeySlot.configured) geminiBrainClient else DisabledAnalystBrain
+
+    @Bean
+    fun managerBrain(geminiBrainClient: GeminiBrainClient, geminiKeySlot: GeminiKeySlot): ManagerBrain =
+        if (geminiKeySlot.configured) geminiBrainClient else DisabledManagerBrain
+
+    @Bean
+    fun morningBriefService(
+        analystBrain: AnalystBrain,
+        diaryStore: DiaryStore,
+        watchlistStore: WatchlistStore,
+        geminiKeySlot: GeminiKeySlot,
+    ): MorningBriefService {
+        val service = MorningBriefService(
+            analyst = analystBrain,
+            diaryStore = diaryStore,
+            tickersProvider = { watchlistStore.tickers() },
+        )
+        if (geminiKeySlot.configured) {
+            Thread({ service.refresh() }, "morning-brief-init").apply {
+                isDaemon = true
+                start()
+            }
+        }
+        return service
+    }
+
     @Bean fun watchlistStore() = WatchlistStore()
 
     @Bean
@@ -161,6 +217,8 @@ class ModuleConfiguration {
 
     @Bean fun auditLog() = AuditLog()
 
+    @Bean fun deskEventJournal() = DeskEventJournal()
+
     @Bean fun demoOperationJournal() = DemoOperationJournal()
 
     @Bean
@@ -192,6 +250,13 @@ class ModuleConfiguration {
         whitelist: WhitelistMarketData,
         programPositions: ProgramPositions,
         watchlistStore: WatchlistStore,
+        managerBrain: ManagerBrain,
+        morningBriefService: MorningBriefService,
+        diaryStore: DiaryStore,
+        proposalStore: ProposalStore,
+        telegramClient: TelegramClient,
+        coordinatorProvider: org.springframework.beans.factory.ObjectProvider<TelegramApprovalCoordinator>,
+        deskEventJournal: DeskEventJournal,
     ): DecisionCycle {
         val spotCandidates = breakoutCandidates(configurationService, consoleRuntimeSettings, watchlistStore)
         val entryDispatch = DemoEntryDispatch(
@@ -283,6 +348,18 @@ class ModuleConfiguration {
             demoExits = demoExits,
             programPositions = programPositions,
             breakout = true,
+            managerBrain = managerBrain,
+            analystBriefProvider = { morningBriefService.current() },
+            diaryNotesProvider = { diaryStore.readNotes() },
+            instrumentLabelProvider = { id ->
+                watchlistStore.list().firstOrNull { it.instrumentId == id }?.ticker ?: id
+            },
+            proposalStore = proposalStore,
+            requireApproval = { telegramClient.isConfigured() },
+            onProposalCreated = { proposal ->
+                coordinatorProvider.ifAvailable?.notifyProposal(proposal)
+            },
+            eventJournal = deskEventJournal,
         )
         val recorded = cycle.record()
         auditLog.sealDay(LocalDate.ofInstant(recorded.outcome.evaluatedAt, ZoneOffset.UTC))
@@ -305,6 +382,51 @@ class ModuleConfiguration {
         logCycle(spotCandidates, cycle)
         logEntry(recorded, cycle.entryLoop)
         return cycle
+    }
+
+    @Bean
+    fun telegramApprovalCoordinator(
+        proposalStore: ProposalStore,
+        telegramClient: TelegramClient,
+        diaryStore: DiaryStore,
+        killSwitch: KillSwitch,
+        portfolioStop: com.tradingagent.modules.oms.PortfolioStop,
+        decisionCycle: DecisionCycle,
+        programPositions: ProgramPositions,
+        watchlistStore: WatchlistStore,
+        deskEventJournal: DeskEventJournal,
+    ): TelegramApprovalCoordinator {
+        val coordinator = TelegramApprovalCoordinator(
+            proposalStore = proposalStore,
+            telegram = telegramClient,
+            diaryStore = diaryStore,
+            killSwitch = killSwitch,
+            portfolioStop = portfolioStop,
+            entriesBlocked = { killSwitch.armed() || portfolioStop.tripped() },
+            executeProposal = { proposal -> decisionCycle.executeApprovedProposal(proposal) },
+            statusTextProvider = {
+                val active = !killSwitch.armed() && !portfolioStop.tripped()
+                val owned = programPositions.ids().map { id ->
+                    watchlistStore.list().firstOrNull { it.instrumentId == id }?.ticker ?: id
+                }
+                val pending = proposalStore.pending()
+                val latest = runCatching { decisionCycle.latest() }.getOrNull()
+                buildString {
+                    appendLine("SIMULAZIONE · Stato bot: ${if (active) "ATTIVO" else "FERMO"}")
+                    appendLine("Posizioni aperte (${owned.size}): ${if (owned.isEmpty()) "nessuna" else owned.joinToString(", ")}")
+                    appendLine("Proposte in attesa: ${pending.size}")
+                    pending.firstOrNull()?.let { p ->
+                        appendLine("Ultima proposta: #${p.id} ${p.action} ${p.instrumentLabel}")
+                    }
+                    latest?.managerVerdict?.let { v ->
+                        append("Ultimo parere AI: ${v.decision} (${v.confidence})")
+                    }
+                }.trim()
+            },
+            eventJournal = deskEventJournal,
+        )
+        coordinator.startPolling()
+        return coordinator
     }
 
     private fun breakoutCandidates(

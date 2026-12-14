@@ -1,27 +1,38 @@
 package com.tradingagent.api
 
+import com.tradingagent.modules.approval.ProposalStore
+import com.tradingagent.modules.approval.TelegramApprovalCoordinator
+import com.tradingagent.modules.approval.TradeProposal
+import com.tradingagent.modules.audit.DeskEventJournal
+import com.tradingagent.modules.brain.DiaryStore
+import com.tradingagent.modules.brain.MorningBriefService
 import com.tradingagent.modules.brokerread.DemoInstrumentNameRead
 import com.tradingagent.modules.brokerread.DemoKeyMaterial
 import com.tradingagent.modules.brokerread.DemoClosedBars
+import com.tradingagent.modules.brokerread.GeminiKeySlot
 import com.tradingagent.modules.brokerread.JdkHttpGet
 import com.tradingagent.modules.brokerread.ObservedBar
 import com.tradingagent.modules.brokerread.WhitelistMarketData
 import com.tradingagent.modules.configuration.ConfigurationService
 import com.tradingagent.modules.decision.DecisionCycle
 import com.tradingagent.modules.decision.ProgramPositions
+import com.tradingagent.modules.notify.TelegramClient
 import com.tradingagent.modules.oms.KillSwitch
 import com.tradingagent.modules.oms.PortfolioStop
 import com.tradingagent.modules.strategy.BreakoutBar
 import com.tradingagent.modules.strategy.BreakoutPaperReport
 import jakarta.servlet.http.HttpServletResponse
 import org.springframework.web.bind.annotation.GetMapping
+import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
+import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.Instant
+import java.time.LocalDate
 
 @RestController
 @RequestMapping("/api/v1/demo")
@@ -32,6 +43,13 @@ class BotControlController(
     private val programPositions: ProgramPositions,
     private val configurationService: ConfigurationService,
     private val whitelist: WhitelistMarketData,
+    private val morningBriefService: MorningBriefService,
+    private val diaryStore: DiaryStore,
+    private val geminiKeySlot: GeminiKeySlot,
+    private val proposalStore: ProposalStore,
+    private val telegramClient: TelegramClient,
+    private val approvalCoordinator: TelegramApprovalCoordinator,
+    private val deskEventJournal: DeskEventJournal,
 ) {
     private val transport = JdkHttpGet()
     private val names = DemoInstrumentNameRead(
@@ -77,6 +95,8 @@ class BotControlController(
         } else {
             "Aperte dal bot: " + ownedIds.joinToString(", ") { instrumentLabel(it) }
         }
+        val verdict = latest?.managerVerdict
+        val brief = morningBriefService.current()
         return BotStatusResponse(
             killSwitch = killSwitch.armed(),
             portfolioStopActive = portfolioStop.active(),
@@ -108,20 +128,103 @@ class BotControlController(
             },
             active = active,
             activeLabel = if (active) {
-                "Sì: il bot può aprire e chiudere da solo"
+                if (telegramClient.isConfigured()) {
+                    "Sì: propone su Telegram e attende il tuo sì (10 min)"
+                } else {
+                    "Sì: il bot può aprire e chiudere da solo"
+                }
             } else {
                 "No: il bot non opera finché non premi «Riprendi bot»"
             },
+            aiConfigured = geminiKeySlot.configured,
+            aiModel = geminiKeySlot.model,
+            lastAiDecision = verdict?.decision?.name ?: "—",
+            lastAiReason = verdict?.reason ?: "Nessuna valutazione AI recente",
+            lastAiConfidence = verdict?.confidence?.name ?: "—",
+            morningBriefSummary = brief?.summary ?: "Note del mattino non ancora generate",
+            morningBriefSources = brief?.sources.orEmpty(),
+            diaryNotesCount = diaryStore.readNotes().size,
+            approvalMode = if (telegramClient.isConfigured()) "TELEGRAM" else "AUTO",
+            pendingProposals = proposalStore.pending().map { it.toDto() },
         )
+    }
+
+    @PostMapping("/proposals/{id}/approve")
+    fun approveProposal(@PathVariable id: String): Map<String, Any?> {
+        val res = approvalCoordinator.approve(id, source = "Console")
+        return mapOf(
+            "ok" to res.ok,
+            "message" to res.message,
+            "status" to res.proposal?.status?.name,
+        )
+    }
+
+    @PostMapping("/proposals/{id}/reject")
+    fun rejectProposal(@PathVariable id: String): Map<String, Any?> {
+        val res = approvalCoordinator.reject(id, source = "Console")
+        return mapOf(
+            "ok" to res.ok,
+            "message" to res.message,
+            "status" to res.proposal?.status?.name,
+        )
+    }
+
+    @PostMapping("/ai/brief")
+    fun refreshAiBrief(): Map<String, Any?> {
+        val brief = morningBriefService.refresh()
+        deskEventJournal.record(
+            type = "AI_ANALYST_BRIEF",
+            summary = "Analista AI (${brief.provider}): note aggiornate (${brief.sources.size} fonti)",
+            detail = mapOf("provider" to brief.provider, "ok" to brief.ok.toString()),
+        )
+        return mapOf(
+            "ok" to brief.ok,
+            "provider" to brief.provider,
+            "summary" to brief.summary,
+            "sources" to brief.sources,
+            "generated_at" to brief.generatedAt.toString(),
+        )
+    }
+
+    @GetMapping("/ai/diary")
+    fun readDiary(response: HttpServletResponse): Map<String, Any?> {
+        response.setHeader("Cache-Control", "no-store")
+        return mapOf("notes" to diaryStore.readNotes())
+    }
+
+    @PostMapping("/ai/diary")
+    fun addDiaryNote(@RequestBody body: DiaryNoteRequest): Map<String, Any?> {
+        val ticker = body.ticker?.trim().orEmpty().ifBlank { "GENERALE" }
+        val lesson = body.lesson?.trim().orEmpty()
+        require(lesson.isNotEmpty()) { "l'appunto non può essere vuoto" }
+        val day = body.day?.trim()?.takeIf { it.isNotEmpty() }?.let { LocalDate.parse(it) } ?: LocalDate.now()
+        val notes = diaryStore.appendNote(day, ticker, lesson)
+        deskEventJournal.record(
+            type = "DIARY_NOTE",
+            instrumentLabel = ticker,
+            summary = "Appunto salvato da Console [$ticker]: $lesson",
+            detail = mapOf("source" to "Console", "ticker" to ticker),
+        )
+        return mapOf("notes" to notes)
     }
 
     @PostMapping("/kill-switch")
     fun killSwitch(@RequestBody body: KillSwitchRequest): Map<String, Any?> {
         if (body.armed) {
             killSwitch.engage()
+            deskEventJournal.record(
+                type = "BOT_STOPPED",
+                summary = "Bot fermato da Console (STOP)",
+                detail = mapOf("source" to "Console"),
+            )
         } else {
             killSwitch.reset()
             portfolioStop.resetTrip()
+            deskEventJournal.record(
+                type = "BOT_RESUMED",
+                summary = "Bot riattivato da Console",
+                detail = mapOf("source" to "Console"),
+            )
         }
         return mapOf(
             "armed" to killSwitch.armed(),
@@ -146,6 +249,24 @@ class BotControlController(
             "threshold" to formatMinor(portfolioStop.thresholdMinor(), "EUR"),
             "active" to portfolioStop.active(),
             "tripped" to portfolioStop.tripped(),
+        )
+    }
+
+    @GetMapping("/events")
+    fun events(
+        @RequestParam(required = false) date: String?,
+        @RequestParam(defaultValue = "100") limit: Int,
+        response: HttpServletResponse,
+    ): Map<String, Any?> {
+        response.setHeader("Cache-Control", "no-store")
+        val targetDate = date?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            runCatching { LocalDate.parse(it) }.getOrNull()
+        } ?: LocalDate.now()
+        val rows = deskEventJournal.list(targetDate, limit)
+        return mapOf(
+            "date" to targetDate.toString(),
+            "days" to deskEventJournal.availableDays(),
+            "events" to rows,
         )
     }
 
@@ -210,6 +331,21 @@ class BotControlController(
         return "$major $currency"
     }
 
+    private fun TradeProposal.toDto() = ProposalDto(
+        id = id,
+        action = action.name,
+        instrumentId = instrumentId,
+        instrumentLabel = instrumentLabel,
+        amountUsd = amountUsd?.stripTrailingZeros()?.toPlainString(),
+        ruleReason = ruleReason,
+        managerDecision = managerDecision,
+        managerReason = managerReason,
+        managerConfidence = managerConfidence,
+        createdAt = createdAt.toString(),
+        expiresAt = expiresAt.toString(),
+        status = status.name,
+    )
+
     private fun ObservedBar.toBreakoutBar(barSeconds: Long) = BreakoutBar(
         startEpochSecond = start.epochSecond,
         openMinor = Long.MAX_VALUE,
@@ -222,6 +358,12 @@ class BotControlController(
 data class KillSwitchRequest(val armed: Boolean = true)
 
 data class PortfolioStopRequest(val thresholdAmount: String? = null)
+
+data class DiaryNoteRequest(
+    val day: String? = null,
+    val ticker: String? = null,
+    val lesson: String? = null,
+)
 
 data class BotStatusResponse(
     val killSwitch: Boolean,
@@ -247,6 +389,31 @@ data class BotStatusResponse(
     val stopLabel: String,
     val active: Boolean,
     val activeLabel: String,
+    val aiConfigured: Boolean,
+    val aiModel: String,
+    val lastAiDecision: String,
+    val lastAiReason: String,
+    val lastAiConfidence: String,
+    val morningBriefSummary: String,
+    val morningBriefSources: List<String>,
+    val diaryNotesCount: Int,
+    val approvalMode: String,
+    val pendingProposals: List<ProposalDto>,
+)
+
+data class ProposalDto(
+    val id: String,
+    val action: String,
+    val instrumentId: String,
+    val instrumentLabel: String,
+    val amountUsd: String?,
+    val ruleReason: String,
+    val managerDecision: String,
+    val managerReason: String,
+    val managerConfidence: String,
+    val createdAt: String,
+    val expiresAt: String,
+    val status: String,
 )
 
 data class PaperTradeDto(

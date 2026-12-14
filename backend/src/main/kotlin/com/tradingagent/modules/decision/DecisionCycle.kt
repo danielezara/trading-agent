@@ -1,7 +1,16 @@
 package com.tradingagent.modules.decision
 
+import com.tradingagent.modules.approval.ProposalAction
+import com.tradingagent.modules.approval.ProposalStore
+import com.tradingagent.modules.approval.TradeProposal
 import com.tradingagent.modules.audit.AuditEvent
 import com.tradingagent.modules.audit.AuditLog
+import com.tradingagent.modules.audit.DeskEventJournal
+import com.tradingagent.modules.brain.AnalystBrief
+import com.tradingagent.modules.brain.DisabledManagerBrain
+import com.tradingagent.modules.brain.ManagerBrain
+import com.tradingagent.modules.brain.ManagerRequest
+import com.tradingagent.modules.brain.ManagerVerdict
 import com.tradingagent.modules.brokerread.CapabilityProbe
 import com.tradingagent.modules.brokerread.ClosedBarSource
 import com.tradingagent.modules.brokerread.DemoEntrySubmit
@@ -55,6 +64,7 @@ data class RecordedDecision(
     val demoEntry: DemoOpenResult = DemoOpenResult("NOT_SENT", "WARMUP"),
     val programOpenPositions: Int = 0,
     val programInvestedMinor: Long = 0,
+    val managerVerdict: ManagerVerdict? = null,
 )
 
 class DecisionCycle(
@@ -78,9 +88,18 @@ class DecisionCycle(
     private val demoExits: DemoExitSubmit = DemoExitSubmit { _, _ -> DemoOpenResult("NOT_SENT", "UNWIRED") },
     private val programPositions: ProgramPositions = ProgramPositions(),
     private val breakout: Boolean = false,
+    private val managerBrain: ManagerBrain = DisabledManagerBrain,
+    private val analystBriefProvider: () -> AnalystBrief? = { null },
+    private val diaryNotesProvider: () -> List<String> = { emptyList() },
+    private val instrumentLabelProvider: (String) -> String = { it },
+    private val proposalStore: ProposalStore? = null,
+    private val requireApproval: () -> Boolean = { false },
+    private val onProposalCreated: (TradeProposal) -> Unit = {},
+    private val eventJournal: DeskEventJournal? = null,
 ) {
     private var recorded: RecordedDecision? = null
     private var storedBars: List<ObservedInstrumentBars> = emptyList()
+    private var lastNoTradeSignature: String? = null
 
     @Volatile
     var entryLoop: String = "OFF"
@@ -240,24 +259,63 @@ class DecisionCycle(
         val news = assessment.channels.firstOrNull { it.channel == "news" }
         val macro = assessment.channels.firstOrNull { it.channel == "macro" }
         val fundamentals = assessment.channels.firstOrNull { it.channel == "fundamentals" }
+        val managerVerdict = if ((rule.action == "ENTER" || rule.action == "EXIT") && rule.orderable && rule.instrumentId != null) {
+            val request = ManagerRequest(
+                action = rule.action,
+                instrumentId = rule.instrumentId,
+                instrumentLabel = instrumentLabelProvider(rule.instrumentId),
+                direction = rule.direction,
+                notionalMinor = rule.notionalMinor,
+                ruleReason = rule.reason,
+                morningBrief = analystBriefProvider(),
+                diaryNotes = diaryNotesProvider(),
+                openPositionsCount = programPositions.count(),
+                investedMinor = programInvested,
+                maxExposureMinor = configuration.parameters.breakout.maxExposureMinor,
+                asOf = at,
+            )
+            runCatching { managerBrain.evaluate(request) }.getOrElse {
+                ManagerVerdict(
+                    decision = com.tradingagent.modules.brain.ManagerDecision.SCARTA,
+                    reason = "Errore interno nella valutazione AI: segnale scartato.",
+                    confidence = com.tradingagent.modules.brain.BrainConfidence.BASSA,
+                    provider = "error",
+                    evaluatedAt = at,
+                )
+            }
+        } else {
+            null
+        }
         val demoTrade = when (rule.action) {
             "ENTER" -> {
-                val opened = demoEntry(rule, rates, entryHeld, candidates)
-                if (opened.status == "ACCEPTED" && rule.instrumentId != null && rule.notionalMinor != null) {
-                    programPositions.note(
-                        rule.instrumentId,
-                        rule.notionalMinor,
-                        pendingUntil = at.plusSeconds(90),
-                    )
+                if (managerVerdict != null && !managerVerdict.approves()) {
+                    DemoOpenResult("NOT_SENT", "AI_REJECTED: ${managerVerdict.reason}")
+                } else if (requireApproval() && proposalStore != null) {
+                    proposeEntry(rule, rates, entryHeld, candidates, managerVerdict, at)
+                } else {
+                    val opened = demoEntry(rule, rates, entryHeld, candidates)
+                    if (opened.status == "ACCEPTED" && rule.instrumentId != null && rule.notionalMinor != null) {
+                        programPositions.note(
+                            rule.instrumentId,
+                            rule.notionalMinor,
+                            pendingUntil = at.plusSeconds(90),
+                        )
+                    }
+                    opened
                 }
-                opened
             }
             "EXIT" -> {
-                val closed = demoExit(rule, openBotIds)
-                if (closed.status == "ACCEPTED" && rule.instrumentId != null) {
-                    programPositions.drop(rule.instrumentId)
+                if (managerVerdict != null && !managerVerdict.approves()) {
+                    DemoOpenResult("NOT_SENT", "AI_REJECTED: ${managerVerdict.reason}")
+                } else if (requireApproval() && proposalStore != null) {
+                    proposeExit(rule, openBotIds, managerVerdict, at)
+                } else {
+                    val closed = demoExit(rule, openBotIds)
+                    if (closed.status == "ACCEPTED" && rule.instrumentId != null) {
+                        programPositions.drop(rule.instrumentId)
+                    }
+                    closed
                 }
-                closed
             }
             else -> DemoOpenResult("NOT_SENT", rule.reason)
         }
@@ -279,6 +337,10 @@ class DecisionCycle(
             demoReason = demoTrade.reason,
             demoHttpStatus = demoTrade.httpStatus,
             demoOrderId = demoTrade.orderId.orEmpty(),
+            managerDecision = managerVerdict?.decision?.name.orEmpty(),
+            managerReason = managerVerdict?.reason.orEmpty(),
+            managerConfidence = managerVerdict?.confidence?.name.orEmpty(),
+            managerProvider = managerVerdict?.provider.orEmpty(),
         )
         val auditEvent = auditLog.append(
             occurredAt = at,
@@ -304,9 +366,60 @@ class DecisionCycle(
             demoTrade,
             programPositions.count(),
             programPositions.investedMinor(),
+            managerVerdict,
         )
         recorded = result
+        recordDeskEvents(result, at)
         return result
+    }
+
+    private fun recordDeskEvents(result: RecordedDecision, at: Instant) {
+        val journal = eventJournal ?: return
+        val rule = result.rule
+        val instId = rule.instrumentId
+        val label = instId?.let { instrumentLabelProvider(it) }
+        if (rule.action == "ENTER" || rule.action == "EXIT") {
+            lastNoTradeSignature = null
+            journal.record(
+                type = "DECISION_SIGNAL",
+                instrumentId = instId,
+                instrumentLabel = label,
+                summary = "Segnale tecnico ${rule.action} su ${label ?: instId ?: "—"} (${rule.reason})",
+                detail = mapOf(
+                    "rule_action" to rule.action,
+                    "rule_reason" to rule.reason,
+                    "demo_status" to result.demoEntry.status,
+                ),
+                at = at,
+            )
+            result.managerVerdict?.let { verdict ->
+                journal.record(
+                    type = "AI_MANAGER_VERDICT",
+                    instrumentId = instId,
+                    instrumentLabel = label,
+                    summary = "Gestore AI ${verdict.decision} (${verdict.confidence}) su ${label ?: instId ?: "—"}: ${verdict.reason}",
+                    detail = mapOf(
+                        "decision" to verdict.decision.name,
+                        "confidence" to verdict.confidence.name,
+                        "provider" to verdict.provider,
+                    ),
+                    at = at,
+                )
+            }
+        } else {
+            val sig = "${rule.action}:${rule.reason}:${instId.orEmpty()}"
+            if (sig != lastNoTradeSignature) {
+                lastNoTradeSignature = sig
+                journal.record(
+                    type = "DECISION_SIGNAL",
+                    instrumentId = instId,
+                    instrumentLabel = label,
+                    summary = "Stato ciclo: ${rule.action} (${rule.reason})${label?.let { " · $it" } ?: ""}",
+                    detail = mapOf("rule_action" to rule.action, "rule_reason" to rule.reason),
+                    at = at,
+                )
+            }
+        }
     }
 
     private fun demoEntry(
@@ -347,6 +460,118 @@ class DecisionCycle(
         return demoExits.close(positionId, held.instrumentId)
     }
 
+    fun executeApprovedProposal(proposal: TradeProposal, at: Instant = clock()): DemoOpenResult {
+        return when (proposal.action) {
+            ProposalAction.OPEN -> {
+                val amount = proposal.amountUsd ?: return DemoOpenResult("NOT_SENT", "AMOUNT")
+                val held = programPositions.ids()
+                if (proposal.instrumentId in held) {
+                    return DemoOpenResult("NOT_SENT", "EXISTING_POSITION")
+                }
+                val opened = demoEntries.submit(proposal.instrumentId, amount, held, proposal.leverage)
+                if (opened.status == "ACCEPTED") {
+                    val notionalMinor = amount.movePointRight(2).toLong()
+                    programPositions.note(
+                        proposal.instrumentId,
+                        notionalMinor,
+                        pendingUntil = at.plusSeconds(90),
+                    )
+                }
+                opened
+            }
+            ProposalAction.CLOSE -> {
+                if (proposal.instrumentId !in programPositions.ids()) {
+                    return DemoOpenResult("NOT_SENT", "NOT_BOT_POSITION")
+                }
+                if (entriesBlocked()) {
+                    return DemoOpenResult("NOT_SENT", "KILL_SWITCH")
+                }
+                val held = capabilityProbe.refresh().positions.orEmpty()
+                    .firstOrNull { it.instrumentId == proposal.instrumentId }
+                    ?: return DemoOpenResult("NOT_SENT", "POSITION_UNKNOWN")
+                val positionId = held.positionId ?: return DemoOpenResult("NOT_SENT", "POSITION_UNKNOWN")
+                val closed = demoExits.close(positionId, held.instrumentId)
+                if (closed.status == "ACCEPTED") {
+                    programPositions.drop(proposal.instrumentId)
+                }
+                closed
+            }
+        }
+    }
+
+    private fun proposeEntry(
+        rule: RuleDecision,
+        rates: List<PayloadRate>,
+        held: Set<String>,
+        candidates: List<ObservedInstrumentBars>,
+        managerVerdict: ManagerVerdict?,
+        at: Instant,
+    ): DemoOpenResult {
+        val store = proposalStore ?: return DemoOpenResult("NOT_SENT", "UNWIRED")
+        if (rule.action != "ENTER" || !rule.orderable || rule.instrumentId == null || rule.notionalMinor == null) {
+            return DemoOpenResult("NOT_SENT", rule.reason)
+        }
+        if (rule.instrumentId in held) {
+            return DemoOpenResult("NOT_SENT", "EXISTING_POSITION")
+        }
+        val amount = TradingAmount.usd(rule.notionalMinor, rates)
+            ?: return DemoOpenResult("NOT_SENT", "RATE_MISSING")
+        if (!TradingAmount.acceptable(amount)) {
+            return DemoOpenResult("NOT_SENT", "AMOUNT")
+        }
+        val leverage = if (candidates.firstOrNull { it.instrumentId == rule.instrumentId }?.includeLeverage == true) 1 else null
+        val created = store.propose(
+            action = ProposalAction.OPEN,
+            instrumentId = rule.instrumentId,
+            instrumentLabel = instrumentLabelProvider(rule.instrumentId),
+            amountUsd = amount,
+            leverage = leverage,
+            ruleReason = rule.reason,
+            managerDecision = managerVerdict?.decision?.name ?: "PROPONI",
+            managerReason = managerVerdict?.reason.orEmpty(),
+            managerConfidence = managerVerdict?.confidence?.name ?: "MEDIA",
+            now = at,
+        )
+        if (created.created) {
+            runCatching { onProposalCreated(created.proposal) }
+        }
+        return DemoOpenResult("PENDING_APPROVAL", "PROPOSAL_${created.proposal.id}")
+    }
+
+    private fun proposeExit(
+        rule: RuleDecision,
+        ownedIds: Set<String>,
+        managerVerdict: ManagerVerdict?,
+        at: Instant,
+    ): DemoOpenResult {
+        val store = proposalStore ?: return DemoOpenResult("NOT_SENT", "UNWIRED")
+        if (rule.action != "EXIT" || !rule.orderable || rule.instrumentId == null) {
+            return DemoOpenResult("NOT_SENT", rule.reason)
+        }
+        if (rule.instrumentId !in ownedIds) {
+            return DemoOpenResult("NOT_SENT", "NOT_BOT_POSITION")
+        }
+        if (entriesBlocked()) {
+            return DemoOpenResult("NOT_SENT", "KILL_SWITCH")
+        }
+        val created = store.propose(
+            action = ProposalAction.CLOSE,
+            instrumentId = rule.instrumentId,
+            instrumentLabel = instrumentLabelProvider(rule.instrumentId),
+            amountUsd = null,
+            leverage = null,
+            ruleReason = rule.reason,
+            managerDecision = managerVerdict?.decision?.name ?: "PROPONI",
+            managerReason = managerVerdict?.reason.orEmpty(),
+            managerConfidence = managerVerdict?.confidence?.name ?: "MEDIA",
+            now = at,
+        )
+        if (created.created) {
+            runCatching { onProposalCreated(created.proposal) }
+        }
+        return DemoOpenResult("PENDING_APPROVAL", "PROPOSAL_${created.proposal.id}")
+    }
+
     companion object {
         const val COMPONENT_VERSION: String = "observation-decision/1"
 
@@ -368,6 +593,10 @@ class DecisionCycle(
             demoReason: String = "WARMUP",
             demoHttpStatus: Int? = null,
             demoOrderId: String = "",
+            managerDecision: String = "",
+            managerReason: String = "",
+            managerConfidence: String = "",
+            managerProvider: String = "",
         ): String = listOf(
             "action=${outcome.action}",
             "reasons=${outcome.reasonCodes.joinToString(",") { it.name }}",
@@ -414,6 +643,10 @@ class DecisionCycle(
             "demo_entry_reason=$demoReason",
             "demo_entry_http_status=${demoHttpStatus ?: ""}",
             "demo_entry_order_id=$demoOrderId",
+            "manager_decision=$managerDecision",
+            "manager_reason=$managerReason",
+            "manager_confidence=$managerConfidence",
+            "manager_provider=$managerProvider",
         ).joinToString("\n")
     }
 }
